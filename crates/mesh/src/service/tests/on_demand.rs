@@ -346,7 +346,7 @@ async fn saved_routes_leave_current_local_links_alone_and_follow_link_changes() 
     assert!(claims.subnet(local).is_none());
     assert!(mesh.status().await.pending_routes.is_empty());
     lock(&platform.links).clear();
-    mesh.link_changed();
+    mesh.refresh_pending_routes();
     assert!(claims.subnet(local).is_some());
     assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
     lock(&platform.links).push(link);

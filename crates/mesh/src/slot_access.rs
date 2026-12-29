@@ -610,6 +610,10 @@ impl TailnetSlot {
         if let Some(launch) = launch {
             launch.link_changed();
         }
+        self.refresh_links(platform);
+    }
+
+    pub(crate) fn refresh_links(&self, platform: &dyn Platform) {
         let links = platform.local_prefixes();
         let _ = self.apply(SlotEvent::RefreshLinks { links: &links });
     }

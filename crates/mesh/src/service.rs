@@ -272,6 +272,13 @@ impl Mesh {
         saved.restore(&network, &self.platform.local_prefixes())
     }
 
+    pub fn refresh_pending_routes(&self) {
+        let slot = self.inner.active.load();
+        if slot.view().authority.frozen().is_some() {
+            slot.refresh_links(&*self.platform);
+        }
+    }
+
     fn is_stale(&self, current: &CurrentState, spec: &TailscaleSpec) -> bool {
         spec.token.owner_id != self.inner.id
             || spec.token.epoch != current.epoch
