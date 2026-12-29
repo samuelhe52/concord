@@ -9,10 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use arc_swap::ArcSwap;
 use concord_common::sync::lock;
-use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-
-use crate::resume::Resume;
 
 pub const SUFFIXES_FILE: &str = "concord-suffixes.json";
 
@@ -28,37 +25,16 @@ pub(crate) enum SuffixBacking {
     Persistent(Arc<dyn StateFile>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum Saved {
-    Suffixes(Arc<Vec<String>>),
-    Network {
-        suffixes: Arc<Vec<String>>,
-        resume: Arc<Resume>,
-    },
-}
-
-impl Saved {
-    fn suffixes(&self) -> &Arc<Vec<String>> {
-        match self {
-            Self::Suffixes(names)
-            | Self::Network {
-                suffixes: names, ..
-            } => names,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CommittedDisk {
     seq: u64,
-    saved: Saved,
+    suffixes: Vec<String>,
 }
 
 /// Off-lock disk read result consumed under `Mesh.current` when directory `ver` still matches.
 pub(crate) struct LoadedSuffixes {
     committed: Option<CommittedDisk>,
-    initial_view: Saved,
+    initial_view: Vec<String>,
 }
 
 struct StoreState {
@@ -82,7 +58,7 @@ pub(crate) type IoLockHook = Box<dyn FnOnce() + Send>;
 /// in-memory owner for ephemeral nodes.
 pub(crate) struct SuffixStore {
     file: Option<Arc<dyn StateFile>>,
-    latest_view: ArcSwap<Saved>,
+    latest_view: ArcSwap<Vec<String>>,
     state: Mutex<StoreState>,
     io_lock: Mutex<()>,
     #[cfg(any(test, feature = "test-support"))]
@@ -96,12 +72,12 @@ pub(crate) struct SuffixStore {
 pub struct SuffixWrite {
     store: Arc<SuffixStore>,
     file: Arc<dyn StateFile>,
-    saved: Saved,
+    suffixes: Vec<String>,
     seq: u64,
 }
 
 impl SuffixWrite {
-    pub fn commit(self) -> bool {
+    pub fn commit(mut self) -> bool {
         #[cfg(test)]
         {
             let hook = lock(&self.store.on_before_io_lock).take();
@@ -113,10 +89,10 @@ impl SuffixWrite {
         if self.seq < lock(&self.store.state).next_seq {
             return false;
         }
-        let written = if matches!(&self.saved, Saved::Suffixes(names) if names.is_empty()) {
+        let written = if self.suffixes.is_empty() {
             self.file.remove()
         } else {
-            serde_json::to_vec(&self.saved)
+            serde_json::to_vec(&self.suffixes)
                 .map_err(io::Error::other)
                 .and_then(|content| self.file.replace(&content))
         };
@@ -125,7 +101,7 @@ impl SuffixWrite {
                 let mut state = lock(&self.store.state);
                 state.committed = Some(CommittedDisk {
                     seq: self.seq,
-                    saved: self.saved.clone(),
+                    suffixes: std::mem::take(&mut self.suffixes),
                 });
                 true
             }
@@ -154,42 +130,41 @@ impl Drop for SuffixWrite {
     }
 }
 
-fn decode(content: &[u8]) -> io::Result<Saved> {
-    let saved: Saved = serde_json::from_slice(content)?;
-    match saved.suffixes().iter().find(|name| name.len() > NAME_LIMIT) {
+fn decode(content: &[u8]) -> io::Result<Vec<String>> {
+    let suffixes: Vec<String> = serde_json::from_slice(content)?;
+    match suffixes.iter().find(|name| name.len() > NAME_LIMIT) {
         Some(_) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "a suffix is longer than a DNS name",
         )),
-        None => Ok(saved),
+        None => Ok(suffixes),
     }
 }
 
 /// Reads a persistent suffix file off-lock (`§13.7 ③.5` step 2).
 pub(crate) fn read_state_file(file: &dyn StateFile) -> LoadedSuffixes {
-    let empty = || Saved::Suffixes(Arc::default());
     let (initial_view, committed) = match file.read() {
         Ok(Some(content)) => match decode(&content) {
-            Ok(saved) => (saved.clone(), Some(CommittedDisk { seq: 0, saved })),
+            Ok(suffixes) => (suffixes.clone(), Some(CommittedDisk { seq: 0, suffixes })),
             Err(err) => {
                 tracing::warn!(
                     "[Tailscale] the tailnet's remembered DNS suffixes cannot be read: {err}"
                 );
-                (empty(), None)
+                (Vec::new(), None)
             }
         },
         Ok(None) => (
-            empty(),
+            Vec::new(),
             Some(CommittedDisk {
                 seq: 0,
-                saved: empty(),
+                suffixes: Vec::new(),
             }),
         ),
         Err(err) => {
             tracing::warn!(
                 "[Tailscale] the tailnet's remembered DNS suffixes cannot be read: {err}"
             );
-            (empty(), None)
+            (Vec::new(), None)
         }
     };
     LoadedSuffixes {
@@ -203,7 +178,7 @@ impl SuffixStore {
         let (writes_idle, _) = watch::channel(true);
         Arc::new(Self {
             file: None,
-            latest_view: ArcSwap::from_pointee(Saved::Suffixes(Arc::default())),
+            latest_view: ArcSwap::from_pointee(Vec::new()),
             state: Mutex::new(StoreState {
                 next_seq: 0,
                 committed: None,
@@ -258,23 +233,12 @@ impl SuffixStore {
 
     /// Lock-free read of the authoritative in-memory suffix snapshot for `PublishedView`.
     pub(crate) fn snapshot_arc(&self) -> Arc<Vec<String>> {
-        self.latest_view.load().suffixes().clone()
+        self.latest_view.load_full()
     }
 
     /// Returns the latest authoritative in-memory snapshot (pending or committed).
     pub(crate) fn snapshot(&self) -> Vec<String> {
-        (*self.snapshot_arc()).clone()
-    }
-
-    pub(crate) fn resume(&self) -> Option<Arc<Resume>> {
-        let saved = match self.latest_view.load().as_ref() {
-            Saved::Network { resume, .. } => resume.clone(),
-            Saved::Suffixes(_) => return None,
-        };
-        self.file
-            .as_ref()?
-            .has_saved_login(&saved.node_id)
-            .then_some(saved)
+        (*self.latest_view.load_full()).clone()
     }
 
     #[cfg(test)]
@@ -282,37 +246,21 @@ impl SuffixStore {
         lock(&self.state)
             .committed
             .as_ref()
-            .map(|c| (c.seq, c.saved.suffixes().as_ref().clone()))
+            .map(|c| (c.seq, c.suffixes.clone()))
     }
 
     /// Records `suffixes` as the latest authoritative snapshot and plans an off-lock disk write
     /// when backed by a file and disk is not already confirmed to hold this exact latest snapshot
     /// with no in-flight writes.
     pub(crate) fn plan_write(self: &Arc<Self>, suffixes: &[String]) -> Option<SuffixWrite> {
-        self.plan_save(suffixes, None)
-    }
-
-    pub(crate) fn plan_save(
-        self: &Arc<Self>,
-        suffixes: &[String],
-        resume: Option<Resume>,
-    ) -> Option<SuffixWrite> {
-        let suffixes = Arc::new(suffixes.to_vec());
-        let saved = match resume {
-            Some(resume) => Saved::Network {
-                suffixes,
-                resume: Arc::new(resume),
-            },
-            None => Saved::Suffixes(suffixes),
-        };
         let mut state = lock(&self.state);
-        self.latest_view.store(Arc::new(saved.clone()));
+        self.latest_view.store(Arc::new(suffixes.to_vec()));
         let file = self.file.as_ref()?.clone();
         if state.in_flight == 0
             && state
                 .committed
                 .as_ref()
-                .is_some_and(|committed| committed.saved == saved)
+                .is_some_and(|committed| committed.suffixes == suffixes)
         {
             return None;
         }
@@ -324,7 +272,7 @@ impl SuffixStore {
         Some(SuffixWrite {
             store: self.clone(),
             file,
-            saved,
+            suffixes: suffixes.to_vec(),
             seq: state.next_seq,
         })
     }

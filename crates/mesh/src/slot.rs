@@ -46,20 +46,9 @@ struct SlotState {
 }
 
 impl ClosePlan {
-    fn frozen_mut(&mut self) -> Option<&mut Arc<FrozenClaims>> {
-        match self {
-            Self::Stopped(Authority::Guarded { frozen, .. })
-            | Self::Failed(Authority::Guarded { frozen, .. })
-            | Self::Sealed(frozen)
-            | Self::Retired(frozen) => Some(frozen),
-            _ => None,
-        }
-    }
-
     fn upgrade_to_retired(&mut self, freeze: impl FnOnce() -> Arc<FrozenClaims>) {
         if !matches!(self, Self::Retired(_)) {
-            let frozen = self.frozen_mut().map_or_else(freeze, |kept| kept.clone());
-            *self = Self::Retired(frozen);
+            *self = Self::Retired(freeze());
         }
     }
 }
@@ -123,35 +112,33 @@ impl SlotState {
 
     fn freeze_claims(tailnet: &Tailnet, authority: &Authority) -> Arc<FrozenClaims> {
         let mut layers = Vec::new();
+        let cur = tailnet.snapshot();
+        if !cur.claims.is_empty() {
+            layers.push(cur);
+        }
         let mut names = tailnet.current_suffixes();
         if let Some(prev) = authority.frozen() {
             layers.extend(prev.layers.iter().cloned());
             names.extend(prev.names.iter().cloned());
-        }
-        let cur = tailnet.snapshot();
-        if !cur.claims.is_empty() || !cur.claims.left_out().is_empty() {
-            layers.retain(|layer| layer.digest != cur.digest);
-            layers.insert(0, cur);
         }
         names.sort();
         names.dedup();
         Arc::new(FrozenClaims { layers, names })
     }
 
-    fn maybe_confirm(&mut self) -> (bool, Option<SuffixWrite>) {
+    fn maybe_confirm(&mut self) -> bool {
         if let SlotPhase::Active {
             tunnel: TunnelState::Ready(t),
-            authority,
+            authority: authority @ Authority::Guarded { .. },
             ..
         } = &mut self.phase
             && t.usable()
             && self.tailnet.snapshot().digest.running()
         {
-            let guarded = matches!(authority, Authority::Guarded { .. });
             *authority = Authority::Own;
-            (guarded, self.tailnet.plan_resume())
+            true
         } else {
-            (false, None)
+            false
         }
     }
 
@@ -431,11 +418,7 @@ impl SlotState {
         }
     }
 
-    fn apply_start(
-        &mut self,
-        req: StartRequest<'_>,
-        resume: Option<Arc<FrozenClaims>>,
-    ) -> StepOutcome {
+    fn apply_start(&mut self, req: StartRequest<'_>) -> StepOutcome {
         if let StartLease::Candidate(lease) = req.lease {
             self.consume_lease(lease);
         }
@@ -451,24 +434,13 @@ impl SlotState {
                 }
         );
         let authority = self.phase.authority();
-        let origin = match authority {
-            Authority::Guarded { origin, .. } => origin,
-            Authority::Own | Authority::Frozen(_) => GuardOrigin::Restart,
-        };
-        let mut demand = None;
-        let authority = if origin == GuardOrigin::Restart
-            && !self.phase.is_unhealthy()
-            && let Some(frozen) = resume
-        {
-            if !self.inbound.required() {
-                demand = Some(Arc::new(Notify::new()));
-            }
+        let authority = if reset_tailnet {
+            let frozen = self.freeze();
+            let origin = match authority {
+                Authority::Guarded { origin, .. } => origin,
+                Authority::Own | Authority::Frozen(_) => GuardOrigin::Restart,
+            };
             Authority::Guarded { frozen, origin }
-        } else if reset_tailnet {
-            Authority::Guarded {
-                frozen: self.freeze(),
-                origin,
-            }
         } else {
             authority
         };
@@ -481,7 +453,6 @@ impl SlotState {
         self.phase = SlotPhase::Active {
             authority,
             attempt,
-            demand,
             launch: None,
             gen_env: req.gen_env,
             tunnel_ver: 0,
@@ -506,7 +477,6 @@ impl SlotState {
             SlotPhase::Active {
                 authority,
                 attempt,
-                demand: None,
                 launch: None,
                 gen_env,
                 tunnel_ver,
@@ -516,7 +486,6 @@ impl SlotState {
                 self.phase = SlotPhase::Active {
                     authority,
                     attempt,
-                    demand: None,
                     launch: Some(launch),
                     gen_env,
                     tunnel_ver,
@@ -561,9 +530,8 @@ impl SlotState {
             before = Some(old);
         }
         let revoked = self.tunnel_moved(before);
-        let (_, persist) = self.maybe_confirm();
+        self.maybe_confirm();
         StepOutcome::plain(ApplyResult::Applied, SlotEffect::RepublishAndNotify)
-            .with_persist(persist)
             .with_revoked(revoked)
     }
 
@@ -584,13 +552,13 @@ impl SlotState {
             *claims = next;
         }
         let snapshot = self.tailnet.snapshot();
-        let (confirmed, resume) = self.maybe_confirm();
+        let confirmed = self.maybe_confirm();
         let effect = if confirmed || snapshot.digest.effective_state() == MeshState::NeedsLogin {
             SlotEffect::RepublishAndNotify
         } else {
             SlotEffect::Republish
         };
-        StepOutcome::plain(ApplyResult::Applied, effect).with_persist(persist.or(resume))
+        StepOutcome::plain(ApplyResult::Applied, effect).with_persist(persist)
     }
 
     fn apply_configure_stopped(&mut self, lease: &AtomicBool) -> StepOutcome {
@@ -694,18 +662,7 @@ impl SlotState {
                 };
                 StepOutcome::plain(ApplyResult::Applied, effect)
             }
-            SlotEvent::Start(req) => self.apply_start(req, None),
-            SlotEvent::Resume(req, restored) => self.apply_start(req, Some(restored)),
-            SlotEvent::Wake { generation } => {
-                if self.generation == generation
-                    && let SlotPhase::Active { demand, .. } = &mut self.phase
-                    && demand.take().is_some()
-                {
-                    StepOutcome::plain(ApplyResult::Applied, SlotEffect::Republish)
-                } else {
-                    StepOutcome::rejected()
-                }
-            }
+            SlotEvent::Start(req) => self.apply_start(req),
             SlotEvent::RegisterLaunch {
                 id,
                 generation,
@@ -722,35 +679,11 @@ impl SlotState {
                 links,
             } => self.apply_netmap(generation, json, links),
             SlotEvent::RefreshLinks { links } => {
-                let active = self.phase.is_active();
-                if active {
-                    self.tailnet.refresh_links(links);
-                }
-                let mut effect = SlotEffect::Republish;
-                let held = match &mut self.phase {
-                    SlotPhase::Active {
-                        authority: Authority::Guarded { frozen, .. },
-                        ..
-                    }
-                    | SlotPhase::Failed {
-                        authority: Authority::Guarded { frozen, .. },
-                        ..
-                    }
-                    | SlotPhase::Sealed { frozen, .. } => Some(frozen),
-                    SlotPhase::Closing { plan, .. } => {
-                        effect = SlotEffect::None;
-                        plan.frozen_mut()
-                    }
-                    _ => None,
-                };
-                if let Some(frozen) = held.filter(|f| !f.layers.is_empty()) {
-                    for layer in &mut Arc::make_mut(frozen).layers {
-                        *layer = layer.with_links(links);
-                    }
-                } else if !active {
+                if !self.phase.is_active() {
                     return StepOutcome::rejected();
                 }
-                StepOutcome::plain(ApplyResult::Applied, effect)
+                self.tailnet.refresh_links(links);
+                StepOutcome::plain(ApplyResult::Applied, SlotEffect::Republish)
             }
             SlotEvent::Fail {
                 attempt_id,

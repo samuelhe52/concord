@@ -23,7 +23,6 @@ pub struct Claims {
     hosts: HashSet<String>,
     search: Vec<String>,
     peers: HashMap<IpAddr, Arc<str>>,
-    pending_v6: Option<Route>,
     own: Vec<IpAddr>,
     routes: Vec<Route>,
     left_out: Vec<LeftOut>,
@@ -105,22 +104,6 @@ impl Claims {
         if !digest.running() {
             return Claims::default();
         }
-        Self::from_records(digest, links)
-    }
-
-    pub(crate) fn guarded(digest: &Digest, links: &[(IpAddr, u8)]) -> Claims {
-        let mut claims = Self::from_records(digest, links);
-        let label = "fd7a:115c:a1e0::/48";
-        let (net, bits) = parse_prefix(label).expect("Tailscale IPv6 prefix");
-        claims.pending_v6 = Some(Route {
-            net,
-            bits,
-            label: label.into(),
-        });
-        claims
-    }
-
-    fn from_records(digest: &Digest, links: &[(IpAddr, u8)]) -> Claims {
         let dns = &digest.dns;
         let names = |list: &[String]| -> Vec<String> {
             let mut names: Vec<String> = list.iter().map(|name| canonical(name)).collect();
@@ -192,7 +175,6 @@ impl Claims {
             hosts,
             search,
             peers,
-            pending_v6: None,
             own: own_addrs,
             routes,
             left_out,
@@ -238,14 +220,7 @@ impl Claims {
 
     pub fn addr(&self, ip: IpAddr) -> Option<Arc<str>> {
         let ip = self.foreign(ip)?;
-        self.peers
-            .get(&ip)
-            .cloned()
-            .or_else(|| self.route_of(ip))
-            .or_else(|| {
-                let pending = self.pending_v6.as_ref()?;
-                pending.holds(ip).then(|| pending.label.clone())
-            })
+        self.peers.get(&ip).cloned().or_else(|| self.route_of(ip))
     }
 
     /// The accepted subnet route that holds `ip`.
@@ -263,10 +238,6 @@ impl Claims {
         Some(route.label.clone())
     }
 
-    pub(crate) fn routes(&self) -> impl Iterator<Item = String> {
-        self.routes.iter().map(|route| route.label.to_string())
-    }
-
     pub fn has_subnets(&self) -> bool {
         !self.routes.is_empty()
     }
@@ -277,7 +248,6 @@ impl Claims {
             && self.hosts.is_empty()
             && self.search.is_empty()
             && self.peers.is_empty()
-            && self.pending_v6.is_none()
             && self.routes.is_empty()
     }
 

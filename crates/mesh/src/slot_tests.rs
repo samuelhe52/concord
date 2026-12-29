@@ -588,7 +588,6 @@ fn make_slot(kind: PhaseKind, dir: PathBuf, tasks: &Tasks) -> SlotFixture {
                 SlotPhase::Active {
                     authority: Authority::Own,
                     attempt,
-                    demand: None,
                     launch: None,
                     gen_env: GenerationEnv::new(test_env(), SockOpts::default()),
                     tunnel_ver: 1,
@@ -610,7 +609,6 @@ fn make_slot(kind: PhaseKind, dir: PathBuf, tasks: &Tasks) -> SlotFixture {
                 SlotPhase::Active {
                     authority: Authority::Own,
                     attempt,
-                    demand: None,
                     launch: Some(launch),
                     gen_env: GenerationEnv::new(test_env(), SockOpts::default()),
                     tunnel_ver: 1,

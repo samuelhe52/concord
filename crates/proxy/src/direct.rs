@@ -48,7 +48,7 @@ impl Outbound for Direct {
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         if let Some(policy) = cx.env.mesh_policy(dst) {
-            let mut inner = cx.enter(&self.info.name)?.with_mesh_name(dst.domain());
+            let mut inner = cx.enter(&self.info.name)?;
             (inner.reached, inner.carrier) = (cx.reached, cx.carrier);
             return cx.env.nodes.dial_via(policy, &inner, dst).await;
         }

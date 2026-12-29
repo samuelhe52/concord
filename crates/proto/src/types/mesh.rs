@@ -13,8 +13,6 @@ pub enum MeshNetwork {
 pub enum MeshState {
     /// Coming up. A node state the core does not know is reported as this too.
     Starting,
-    /// Waiting for traffic or an explicit mesh.wake.
-    OnDemand,
     /// The user has to log in; `login` says where that stands.
     NeedsLogin,
     /// Logged in, and waiting for the network's admin to let the device in.
@@ -97,9 +95,6 @@ dto! {
         /// The `id` of the exit node in use, empty for none.
         pub exit_node: String,
         pub peers: Vec<MeshPeer>,
-        /// Subnets to keep routed to the core until the node confirms its routes.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        pub pending_routes: Vec<String>,
     }
 
     /// Acts on the node running when the call is served. Success means that node took the

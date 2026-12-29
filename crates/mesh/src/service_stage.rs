@@ -33,13 +33,7 @@ impl Mesh {
                     .map(|guard| (cur.slot().clone(), guard))
             });
         let (slot, guard) = matching.unwrap_or_else(|| {
-            let network = match self.host {
-                concord_config::Platform::Ios => {
-                    crate::resume::Network::for_resume(&identity.config)
-                }
-                _ => None,
-            };
-            let tailnet = Tailnet::from_store(make_store()).with_network(network);
+            let tailnet = Tailnet::from_store(make_store());
             let slot = TailnetSlot::for_mesh(
                 tailnet,
                 canonical_dir.to_path_buf(),
