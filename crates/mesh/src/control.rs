@@ -156,7 +156,7 @@ impl PublishedView {
             ViewStatus::Digest => self.snapshot.digest.status(None),
             ViewStatus::Login(login) => self.snapshot.digest.status(Some(login)),
         };
-        if !matches!(status.state, MeshState::Running | MeshState::Stopped)
+        if status.state != MeshState::Stopped
             && let Some(frozen) = self.authority.frozen()
         {
             status.pending_routes = frozen

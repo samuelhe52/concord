@@ -252,3 +252,50 @@ async fn changed_authority_or_routing_preferences_need_a_fresh_map_before_use() 
         finish(&mesh, tracked).await;
     }
 }
+
+#[tokio::test]
+async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
+    let tracked = Tracked::new();
+    let bridge = Arc::new(Mutex::new(None));
+    let holder = bridge.clone();
+    let starter: NodeStarter = Arc::new(move |start, tasks, _cancel| {
+        let holder = holder.clone();
+        Box::pin(async move {
+            let (launch, bridge) = Launch::spawn_with(start, &tasks, |_| {
+                Ok(ManagedNode::Stub {
+                    _guard: Box::new(()),
+                    sent_packets: None,
+                    dns: None,
+                })
+            })?;
+            bridge.event(Event::Netmap(
+                r#"{"state":"Running","self":{"addrs":["100.64.0.1"]}}"#,
+            ));
+            *lock(&holder) = Some(bridge);
+            Ok(launch)
+        })
+    });
+    let mut mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
+    Arc::get_mut(&mut mesh).unwrap().host = concord_config::Platform::Ios;
+    let (claims, _) = active(&mesh).await;
+    mesh.wake().unwrap();
+    tokio::time::timeout(WAIT, async {
+        let mut events = mesh.watch();
+        while mesh.status().await.state != MeshState::Running {
+            events.changed().await.unwrap();
+        }
+        assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
+        assert!(claims.has_subnets());
+        lock(&bridge)
+            .take()
+            .unwrap()
+            .event(Event::Addrs(r#"{"ipv4":"100.64.0.1"}"#));
+        while claims.has_subnets() {
+            events.changed().await.unwrap();
+        }
+        assert!(mesh.status().await.pending_routes.is_empty());
+    })
+    .await
+    .unwrap();
+    finish(&mesh, tracked).await;
+}
