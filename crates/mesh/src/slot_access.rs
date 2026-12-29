@@ -372,26 +372,6 @@ impl TailnetSlot {
         phase.is_active() || phase.is_closing()
     }
 
-    pub(crate) fn resume_guard(&self) -> Option<Arc<FrozenClaims>> {
-        let state = self.lock_state();
-        matches!(
-            state.phase,
-            SlotPhase::Staged { .. } | SlotPhase::Stopped { .. }
-        )
-        .then(|| state.freeze())
-    }
-
-    pub(crate) fn wake(&self) -> io::Result<()> {
-        let state = self.lock_state();
-        let SlotPhase::Active { demand, .. } = &state.phase else {
-            return Err(io::Error::from(io::ErrorKind::NotConnected));
-        };
-        if let Some(wake) = demand {
-            wake.notify_one();
-        }
-        Ok(())
-    }
-
     pub(crate) fn is_sealed_terminal(&self) -> bool {
         self.lock_state().phase.is_sealed_terminal()
     }
@@ -550,7 +530,7 @@ impl TailnetSlot {
         deadline: tokio::time::Instant,
     ) -> io::Result<()> {
         let mut rx = self.0.events.subscribe();
-        while self.waiting_on(|view| view.rev == seen_rev) {
+        while self.0.view.load().rev == seen_rev {
             match tokio::time::timeout_at(deadline, rx.changed()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return Err(io::Error::from(io::ErrorKind::BrokenPipe)),
@@ -611,30 +591,15 @@ impl TailnetSlot {
         if let Some(launch) = launch {
             launch.link_changed();
         }
-        self.refresh_links(platform);
-    }
-
-    pub(crate) fn refresh_links(&self, platform: &dyn Platform) {
         let links = platform.local_prefixes();
         let _ = self.apply(SlotEvent::RefreshLinks { links: &links });
-    }
-
-    fn waiting_on(&self, check: impl FnOnce(&PublishedView) -> bool) -> bool {
-        let view = self.0.view.load();
-        if !check(&view) {
-            return false;
-        }
-        if let ViewStatus::OnDemand(wake) = &view.status {
-            wake.notify_one();
-        }
-        true
     }
 
     pub(crate) async fn settled(&self) {
         let mut rx = self.0.events.subscribe();
         #[cfg(any(test, feature = "test-support"))]
         let mut counted = false;
-        while self.waiting_on(PublishedView::is_waiting) {
+        while self.0.view.load().is_waiting() {
             #[cfg(any(test, feature = "test-support"))]
             if !counted {
                 counted = true;
@@ -691,12 +656,6 @@ impl TailnetSlot {
             return Err(TunnelGenErr::Io(err));
         }
         match &state.phase {
-            SlotPhase::Active {
-                demand: Some(wake), ..
-            } => {
-                wake.notify_one();
-                Ok(Stack::Starting(None))
-            }
             SlotPhase::Active { launch, tunnel, .. } => match tunnel {
                 TunnelState::Ready(t) if t.usable() => Ok(Stack::Ready(t.clone())),
                 TunnelState::NeedsLogin(MeshLogin::Ready(url)) => {

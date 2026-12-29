@@ -54,14 +54,6 @@ impl Control {
         Ok(streams::mesh(self.mesh(params.network)).await)
     }
 
-    pub(super) async fn mesh_wake(&self, params: MeshParams) -> Result<Empty, ApiError> {
-        let mesh = self.mesh(params.network);
-        mesh.control
-            .wake()
-            .map_err(|err| map_control_err(mesh.target, None, err))?;
-        Ok(Empty {})
-    }
-
     pub(super) async fn mesh_set_exit_node(
         &self,
         params: MeshExitNodeParams,

@@ -25,7 +25,6 @@ pub fn mesh_status(network: MeshNetwork, status: mesh::MeshStatus) -> MeshStatus
         network,
         state: match status.state {
             mesh::MeshState::Starting => MeshState::Starting,
-            mesh::MeshState::OnDemand => MeshState::OnDemand,
             mesh::MeshState::NeedsLogin => MeshState::NeedsLogin,
             mesh::MeshState::NeedsApproval => MeshState::NeedsApproval,
             mesh::MeshState::Running => MeshState::Running,
@@ -43,7 +42,6 @@ pub fn mesh_status(network: MeshNetwork, status: mesh::MeshStatus) -> MeshStatus
         own: status.own.map(peer),
         exit_node: status.exit_node,
         peers: status.peers.into_iter().map(peer).collect(),
-        pending_routes: status.pending_routes,
     }
 }
 

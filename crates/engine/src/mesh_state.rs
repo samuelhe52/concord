@@ -1,13 +1,10 @@
 //! The file a joined network remembers in, inside the home directory.
 
-use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use concord_common::mesh::{StateFile, control_server};
+use concord_common::mesh::StateFile;
 use concord_platform::{HomeDir, ReplaceError};
 
 pub(crate) struct HomeFile {
@@ -42,73 +39,7 @@ fn replaced(written: Result<(), ReplaceError>) -> io::Result<()> {
     }
 }
 
-const LOGIN_PROBE_LIMIT: u64 = 1 << 20;
-
-// Mirrors the vendored FileStore and ipn/ipnlocal/profiles.go. An unfamiliar
-// format must go through tsnet's normal eager startup and migration.
-fn active_profile(bytes: &[u8], node_id: &str, control_url: &str) -> Option<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Profile<'a> {
-        key: &'a str,
-        #[serde(rename = "ControlURL")]
-        server: String,
-        #[serde(rename = "NodeID")]
-        node: &'a str,
-    }
-
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "PascalCase")]
-    struct Prefs<'a> {
-        logged_out: bool,
-        #[serde(rename = "ControlURL")]
-        server: String,
-        #[serde(borrow)]
-        config: Identity<'a>,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct Identity<'a> {
-        #[serde(rename = "NodeID")]
-        node: &'a str,
-        #[serde(rename = "PrivateNodeKey")]
-        key: &'a str,
-    }
-
-    let state: HashMap<&str, &str> = serde_json::from_slice(bytes).ok()?;
-    let decode = |name: &str| STANDARD.decode(state.get(name)?).ok();
-    let current = String::from_utf8(decode("_current-profile")?).ok()?;
-    let profiles = decode("_profiles")?;
-    let known: HashMap<&str, Profile<'_>> = serde_json::from_slice(&profiles).ok()?;
-    let profile = known.get(current.strip_prefix("profile-")?)?;
-    let server = control_server(control_url);
-    if profile.key != current
-        || profile.server.is_empty()
-        || control_server(&profile.server) != server
-        || profile.node.is_empty()
-        || profile.node != node_id
-        || state.get("_machinekey")?.is_empty()
-    {
-        return None;
-    }
-    let prefs = decode(&current)?;
-    let active: Prefs<'_> = serde_json::from_slice(&prefs).ok()?;
-    (!active.logged_out
-        && !active.server.is_empty()
-        && control_server(&active.server) == server
-        && active.config.node == profile.node
-        && !active.config.key.is_empty())
-    .then_some(())
-}
-
 impl StateFile for HomeFile {
-    fn has_saved_login(&self, node_id: &str, control_url: &str) -> bool {
-        let state = self.path.with_file_name("tailscaled.state");
-        self.home
-            .read_bounded(state, LOGIN_PROBE_LIMIT)
-            .is_ok_and(|bytes| active_profile(&bytes, node_id, control_url).is_some())
-    }
-
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         missing_is(self.home.read(&self.path).map(Some), None)
     }
@@ -151,55 +82,6 @@ mod tests {
 
         file.remove().unwrap();
         assert_eq!(file.read().unwrap(), None);
-    }
-
-    #[test]
-    fn a_saved_login_needs_an_active_tsnet_profile_beside_the_cache() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = file_in(&dir);
-        file.replace(b"[]").unwrap();
-        let state = dir.path().join("net/tailscaled.state");
-        assert!(!file.has_saved_login("peer", ""));
-        std::fs::write(&state, b"").unwrap();
-        assert!(!file.has_saved_login("peer", ""));
-        let encode =
-            |value: serde_json::Value| STANDARD.encode(value.to_string().replace('&', r"\u0026"));
-        let custom = "https://headscale.example/r&d";
-        for (profile, server, requested) in [
-            (
-                "https://login.tailscale.com",
-                "https://controlplane.tailscale.com",
-                "",
-            ),
-            (custom, custom, custom),
-            ("", "", ""),
-        ] {
-            let mut store = serde_json::json!({
-                "_machinekey": STANDARD.encode("machine"),
-                "_current-profile": STANDARD.encode("profile-abcd"),
-            });
-            store["_profiles"] = encode(serde_json::json!({
-                "abcd": {"Key":"profile-abcd","NodeID":"peer","ControlURL":profile}
-            }))
-            .into();
-            std::fs::write(&state, store.to_string()).unwrap();
-            assert!(!file.has_saved_login("peer", requested));
-            for logged_out in [false, true] {
-                store["profile-abcd"] = encode(serde_json::json!({
-                    "LoggedOut": logged_out,
-                    "ControlURL": server,
-                    "Config": {"NodeID":"peer", "PrivateNodeKey":"present"}
-                }))
-                .into();
-                std::fs::write(&state, store.to_string()).unwrap();
-                assert_eq!(
-                    file.has_saved_login("peer", requested),
-                    !logged_out && !profile.is_empty()
-                );
-                assert!(!file.has_saved_login("other", requested));
-                assert!(!file.has_saved_login("peer", "https://other.example"));
-            }
-        }
     }
 
     #[cfg(unix)]

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use crate::claims::{Claims, LeftOut};
 use crate::digest::Digest;
 use crate::remembered::{SuffixStore, SuffixWrite};
-use crate::resume::{Network, Resume};
 
 #[derive(Debug, Default)]
 pub struct Snapshot {
@@ -15,26 +14,10 @@ pub struct Snapshot {
     pub reported: bool,
 }
 
-impl Snapshot {
-    pub(crate) fn with_links(&self, links: &[(IpAddr, u8)]) -> Arc<Self> {
-        let claims = if self.reported {
-            Claims::new(&self.digest, links)
-        } else {
-            Claims::guarded(&self.digest, links)
-        };
-        Arc::new(Self {
-            digest: self.digest.clone(),
-            claims,
-            reported: self.reported,
-        })
-    }
-}
-
 /// Snapshot writes are serialized by the owning slot state.
 pub(crate) struct Tailnet {
     snapshot: Arc<Snapshot>,
     store: Arc<SuffixStore>,
-    network: Option<Network>,
     /// The routes last left out, each reported once for as long as it stays so.
     warned: Vec<String>,
 }
@@ -49,7 +32,6 @@ impl Tailnet {
         Tailnet {
             snapshot: Arc::default(),
             store,
-            network: None,
             warned: Vec::new(),
         }
     }
@@ -58,12 +40,7 @@ impl Tailnet {
     /// exact same `SuffixStore` write owner (preserving monotonic seq and in-flight/committed disk
     /// state with zero disk I/O).
     pub(crate) fn reset_preserving_suffixes(&self) -> Tailnet {
-        Self::from_store(self.store.clone()).with_network(self.network.clone())
-    }
-
-    pub(crate) fn with_network(mut self, network: Option<Network>) -> Self {
-        self.network = network;
-        self
+        Self::from_store(self.store.clone())
     }
 
     pub(crate) fn store(&self) -> Arc<SuffixStore> {
@@ -90,11 +67,7 @@ impl Tailnet {
             );
         }
         let persist = if digest.running() {
-            if self.network.is_none() {
-                self.store.plan_write(claims.suffixes())
-            } else {
-                None
-            }
+            self.store.plan_write(claims.suffixes())
         } else if !digest.starting() {
             self.store.plan_write(&[])
         } else {
@@ -106,12 +79,6 @@ impl Tailnet {
             reported: true,
         });
         Ok(persist)
-    }
-
-    pub(crate) fn plan_resume(&self) -> Option<SuffixWrite> {
-        let resume = Resume::capture(self.network.as_ref()?, &self.snapshot.digest);
-        self.store
-            .plan_save(self.snapshot.claims.suffixes(), Some(resume))
     }
 
     /// The routes `claims` leaves out that the last digest did not, which are the ones to
@@ -148,13 +115,17 @@ impl Tailnet {
         if !current.reported || !current.digest.running() {
             return;
         }
-        let refreshed = current.with_links(links);
-        for LeftOut { route, link } in self.newly_left_out(&refreshed.claims) {
+        let claims = Claims::new(&current.digest, links);
+        for LeftOut { route, link } in self.newly_left_out(&claims) {
             tracing::warn!(
                 "[Tailscale] the route {route} is left out: it overlaps this device's own network {link}"
             );
         }
-        self.snapshot = refreshed;
+        self.snapshot = Arc::new(Snapshot {
+            digest: current.digest.clone(),
+            claims,
+            reported: true,
+        });
     }
 
     pub(crate) fn snapshot(&self) -> Arc<Snapshot> {

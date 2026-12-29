@@ -104,10 +104,7 @@ impl EventSink for QuietEvents {
 }
 
 #[cfg(test)]
-#[derive(Default)]
-pub(crate) struct TestPlatform {
-    pub(crate) links: std::sync::Mutex<Vec<(IpAddr, u8)>>,
-}
+struct TestPlatform;
 
 #[cfg(test)]
 #[async_trait]
@@ -118,10 +115,6 @@ impl Platform for TestPlatform {
 
     async fn find_owner(&self, _flow: &FlowKey) -> Option<ProcessInfo> {
         None
-    }
-
-    fn local_prefixes(&self) -> Vec<(IpAddr, u8)> {
-        concord_common::sync::lock(&self.links).clone()
     }
 
     fn default_interface(&self) -> Option<InterfaceInfo> {
@@ -148,7 +141,7 @@ pub(crate) fn test_env() -> DialEnv {
 
 #[cfg(test)]
 pub(crate) fn test_platform() -> Arc<dyn Platform> {
-    Arc::new(TestPlatform::default())
+    Arc::new(TestPlatform)
 }
 
 /// Records which UDP associations a port table has open, the observable half of admission.

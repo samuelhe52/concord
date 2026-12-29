@@ -35,12 +35,6 @@ struct Committed {
 }
 
 impl Admission {
-    pub(super) fn required(&self) -> bool {
-        self.committed
-            .as_ref()
-            .is_some_and(|entry| !entry.ports.is_empty())
-    }
-
     /// Puts the committed ports on the tunnel's stack, or with `open` unset takes them off it.
     fn admit(&self, tunnel: &Tunnel, open: bool) -> Retired {
         let Some(committed) = &self.committed else {
@@ -97,13 +91,6 @@ impl SlotState {
             ports: next.ports,
             handler: Arc::downgrade(&next.handler),
         });
-        if self.inbound.required()
-            && let SlotPhase::Active {
-                demand: Some(wake), ..
-            } = &self.phase
-        {
-            wake.notify_one();
-        }
         retired.merge(self.tunnel_moved(None));
         retired
     }

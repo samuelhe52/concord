@@ -26,7 +26,6 @@ use crate::remembered::DirTable;
 use crate::remembered::StateFile;
 #[cfg(any(test, feature = "test-support"))]
 use crate::remembered::{SharedWriteResultHook, WriteResultHook};
-use crate::resume::Network;
 pub(crate) use crate::service_start::wait_on;
 pub use crate::service_start::{
     Committed, ReconcileGoal, ReconcileOutcome, Staged, StagedToken, TailscaleSpec,
@@ -35,8 +34,8 @@ use crate::service_start::{StartTask, run_start, tsnet_starter};
 #[cfg(test)]
 use crate::service_start::{load_library_with, node_config};
 use crate::slot::{
-    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, FrozenClaims, GenerationEnv,
-    Inbound, SameSlotDecision, SlotDeferred, SlotEvent, StartLease, StartRequest, TailnetSlot,
+    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, GenerationEnv, Inbound,
+    SameSlotDecision, SlotDeferred, SlotEvent, StartLease, StartRequest, TailnetSlot,
     TeardownEvent,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -116,7 +115,6 @@ type CurrentGuard<'a> = std::sync::MutexGuard<'a, CurrentState>;
 
 /// Production controller for the device's joined Tailscale mesh.
 pub struct Mesh {
-    host: concord_config::Platform,
     platform: Arc<dyn Platform>,
     tasks: Tasks,
     starter: NodeStarter,
@@ -137,7 +135,6 @@ pub struct MeshPlan {
     mesh: Arc<Mesh>,
     goal: ReconcileGoal,
     inbound: Option<Inbound>,
-    resume: Option<Arc<FrozenClaims>>,
     _right: OwnedMutexGuard<()>,
 }
 
@@ -160,13 +157,13 @@ impl MeshPlan {
             ReconcileGoal::Clear => self.mesh.clear(),
             ReconcileGoal::ConfigureStopped(spec) => {
                 self.mesh
-                    .commit_candidate(spec, CommitTarget::Stopped, inbound, None)
+                    .commit_candidate(spec, CommitTarget::Stopped, inbound)
             }
             ReconcileGoal::EnsureRunning(spec) => {
                 self.mesh
-                    .commit_candidate(spec, CommitTarget::Running, inbound, self.resume)
+                    .commit_candidate(spec, CommitTarget::Running, inbound)
             }
-            ReconcileGoal::StartCurrent => self.mesh.start_current(self.resume),
+            ReconcileGoal::StartCurrent => self.mesh.start_current(),
         }
     }
 }
@@ -191,7 +188,6 @@ impl Mesh {
             changes.clone(),
         );
         Arc::new(Mesh {
-            host: concord_config::Platform::TARGET,
             platform,
             tasks,
             starter,
@@ -243,38 +239,10 @@ impl Mesh {
         }
         Ok(MeshPlan {
             mesh: Arc::clone(self),
-            resume: self.restore(&goal),
             goal,
             inbound: None,
             _right: right,
         })
-    }
-
-    fn restore(&self, goal: &ReconcileGoal) -> Option<Arc<FrozenClaims>> {
-        if self.host != concord_config::Platform::Ios {
-            return None;
-        }
-        let current;
-        let spec = match goal {
-            ReconcileGoal::StartCurrent => {
-                current = self.lock_current().spec.clone()?;
-                &current
-            }
-            ReconcileGoal::EnsureRunning(spec) => spec,
-            _ => return None,
-        };
-        let guard = spec.slot().resume_guard()?;
-        let store = spec.slot().suffix_store();
-        let saved = store.resume()?;
-        let network = Network::for_resume(spec.mesh_config())?;
-        saved.restore(&network, &self.platform.local_prefixes(), guard)
-    }
-
-    pub fn refresh_pending_routes(&self) {
-        let slot = self.inner.active.load();
-        if slot.view().authority.frozen().is_some() {
-            slot.refresh_links(&*self.platform);
-        }
     }
 
     fn is_stale(&self, current: &CurrentState, spec: &TailscaleSpec) -> bool {
@@ -396,7 +364,6 @@ impl Mesh {
         spec: TailscaleSpec,
         target: CommitTarget,
         inbound: Option<Inbound>,
-        resume: Option<Arc<FrozenClaims>>,
     ) -> Committed {
         let prepared = self.prepare_candidate_commit(&spec, target, inbound.as_ref());
         match &prepared {
@@ -454,7 +421,7 @@ impl Mesh {
             CommitTarget::Running => {
                 let lease = spec.token.guard.clone();
                 let lease = StartLease::Candidate(lease.active_flag());
-                self.spawn_start_locked(current, spec, lease, resume, deferreds)
+                self.spawn_start_locked(current, spec, lease, deferreds)
             }
         }
     }
@@ -472,7 +439,7 @@ impl Mesh {
         Committed::AppliedWithFault(reason)
     }
 
-    fn start_current(self: &Arc<Self>, resume: Option<Arc<FrozenClaims>>) -> Committed {
+    fn start_current(self: &Arc<Self>) -> Committed {
         loop {
             let (slot, attempt) = {
                 let current = self.lock_current();
@@ -490,13 +457,7 @@ impl Mesh {
                     SameSlotDecision::AssistTeardown(attempt) => (spec_ref.slot().clone(), attempt),
                     SameSlotDecision::Ready => {
                         let spec = spec_ref.clone();
-                        return self.spawn_start_locked(
-                            current,
-                            spec,
-                            StartLease::Current,
-                            resume,
-                            [],
-                        );
+                        return self.spawn_start_locked(current, spec, StartLease::Current, []);
                     }
                 }
             };
@@ -510,7 +471,6 @@ impl Mesh {
         current: CurrentGuard<'_>,
         spec: TailscaleSpec,
         lease: StartLease<'_>,
-        resume: Option<Arc<FrozenClaims>>,
         deferreds: impl IntoIterator<Item = SlotDeferred>,
     ) -> Committed {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -526,15 +486,11 @@ impl Mesh {
             gen_env.env.clone(),
             &self.tasks,
         );
-        let request = StartRequest {
+        let start = SlotEvent::Start(StartRequest {
             attempt: attempt.clone(),
             gen_env: gen_env.clone(),
             lease,
-        };
-        let start = match resume {
-            Some(restored) => SlotEvent::Resume(request, restored),
-            None => SlotEvent::Start(request),
-        };
+        });
         let (start_res, start_deferred) = spec.slot().apply_deferred(start, refused);
         let deferreds = std::iter::once(start_deferred).chain(deferreds);
         let ApplyResult::Started { generation } = start_res else {
@@ -668,10 +624,6 @@ impl MeshControl for Mesh {
         self.watch()
     }
 
-    fn wake(&self) -> io::Result<()> {
-        self.inner.active.load().wake()
-    }
-
     async fn set_exit_node(&self, exit_node: &str) -> io::Result<()> {
         let trimmed = exit_node.trim().to_string();
         let serial = self.inner.exit_node_mu.clone().lock_owned().await;
@@ -752,12 +704,11 @@ mod tests {
 
     use super::*;
     use crate::launch::ManagedNode;
-    use crate::slot::{AddrVerdict, Authority, PublishedView};
+    use crate::slot::{AddrVerdict, Authority, FrozenClaims, PublishedView};
     use crate::slot_view::{ClaimsState, ExitReason, NameVerdict};
     use crate::testing::{login_ready, test_env, test_platform};
 
     mod inbound;
-    mod on_demand;
 
     fn base_config(ephemeral: bool) -> TailscaleMesh {
         TailscaleMesh {
@@ -1191,23 +1142,18 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct MemStateFile {
-        contents: Mutex<Option<Vec<u8>>>,
-    }
+    struct MemStateFile(Mutex<Option<Vec<u8>>>);
 
     impl StateFile for MemStateFile {
-        fn has_saved_login(&self, node_id: &str, _control_url: &str) -> bool {
-            node_id == "s"
-        }
         fn read(&self) -> io::Result<Option<Vec<u8>>> {
-            Ok(lock(&self.contents).clone())
+            Ok(lock(&self.0).clone())
         }
         fn replace(&self, content: &[u8]) -> io::Result<()> {
-            *lock(&self.contents) = Some(content.to_vec());
+            *lock(&self.0) = Some(content.to_vec());
             Ok(())
         }
         fn remove(&self) -> io::Result<()> {
-            *lock(&self.contents) = None;
+            *lock(&self.0) = None;
             Ok(())
         }
     }
@@ -1280,9 +1226,9 @@ mod tests {
             Box::pin(async { Err(io::Error::other("library missing")) })
         });
         let mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
-        let remembered: Arc<dyn StateFile> = Arc::new(MemStateFile {
-            contents: Mutex::new(Some(br#"["corp.example"]"#.to_vec())),
-        });
+        let remembered: Arc<dyn StateFile> = Arc::new(MemStateFile(Mutex::new(Some(
+            br#"["corp.example"]"#.to_vec(),
+        ))));
         let cfg = base_config(false);
         let state_dir = PathBuf::from("/tmp/ts-state");
         let cas = vec![vec![1, 2, 3]];

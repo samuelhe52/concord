@@ -7,14 +7,6 @@ use std::{fmt, io};
 /// The built-in policy that sends traffic out through the tailnet.
 pub const TAILSCALE: &str = "TAILSCALE";
 
-// vendored ipn/prefs.go: ControlURLOrDefault and IsLoginServerSynonym.
-pub fn control_server(url: &str) -> &str {
-    match url {
-        "" | "https://login.tailscale.com" => "https://controlplane.tailscale.com",
-        other => other,
-    }
-}
-
 /// A name as the network tells names apart: ASCII case and a trailing dot do not count.
 pub fn name_key(host: &str) -> Cow<'_, str> {
     let host = host.trim_end_matches('.');
@@ -67,10 +59,6 @@ pub use control::{
 /// it inside the home directory, under that directory's checks. One network writes it, from
 /// one task at a time.
 pub trait StateFile: Send + Sync {
-    fn has_saved_login(&self, _node_id: &str, _control_url: &str) -> bool {
-        false
-    }
-
     fn read(&self) -> std::io::Result<Option<Vec<u8>>>;
 
     /// Puts `content` in place of the file whole: a reader sees the old content or the new,
@@ -193,9 +181,7 @@ mod claims {
         let mesh = mesh?;
         let held = match peer {
             Address::Socket(addr) => mesh.addr(addr.ip()).is_some(),
-            Address::Domain(host, _) => {
-                matches!(mesh.name(host), NameClaim::Yes | NameClaim::Guarded)
-            }
+            Address::Domain(host, _) => mesh.name(host) == NameClaim::Yes,
         };
         held.then_some(super::TAILSCALE)
     }
@@ -224,7 +210,6 @@ mod control {
     pub enum MeshState {
         #[default]
         Starting,
-        OnDemand,
         /// The user has to log in; `MeshStatus::login` says where that stands.
         NeedsLogin,
         /// Logged in, and waiting for the network's admin to let the device in.
@@ -274,7 +259,6 @@ mod control {
         pub own: Option<MeshPeer>,
         pub exit_node: String,
         pub peers: Vec<MeshPeer>,
-        pub pending_routes: Vec<String>,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,10 +282,6 @@ mod control {
 
         /// Bumps whenever `status` may have changed (excluding live traffic counters).
         fn changes(&self) -> watch::Receiver<u64>;
-
-        fn wake(&self) -> io::Result<()> {
-            Err(io::Error::from(io::ErrorKind::NotConnected))
-        }
 
         async fn set_exit_node(&self, exit_node: &str) -> io::Result<()>;
 
