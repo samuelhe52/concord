@@ -7,6 +7,7 @@ package main
 import "C"
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"runtime/debug"
 	"runtime/metrics"
 	"strings"
@@ -578,7 +580,7 @@ func startWithTun(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.c
 		Dir:              cfg.StateDir,
 		Hostname:         resolveHostname(cfg.Hostname),
 		AuthKey:          cfg.AuthKey,
-		ControlURL:       cfg.ControlURL,
+		ControlURL:       cmp.Or(cfg.ControlURL, os.Getenv("TS_CONTROL_URL")),
 		Ephemeral:        cfg.Ephemeral,
 		Tun:              n.tun,
 		Router:           router.NewFake(logger.Discard),

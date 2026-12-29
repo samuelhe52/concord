@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use concord_common::mesh::StateFile;
+use concord_common::mesh::{StateFile, control_server};
 use concord_platform::{HomeDir, ReplaceError};
 
 pub(crate) struct HomeFile {
@@ -43,14 +43,6 @@ fn replaced(written: Result<(), ReplaceError>) -> io::Result<()> {
 }
 
 const LOGIN_PROBE_LIMIT: u64 = 1 << 20;
-
-// vendored ipn/prefs.go: ControlURLOrDefault and IsLoginServerSynonym.
-fn control_server(url: &str) -> &str {
-    match url {
-        "" | "https://login.tailscale.com" => "https://controlplane.tailscale.com",
-        other => other,
-    }
-}
 
 // Mirrors the vendored FileStore and ipn/ipnlocal/profiles.go. An unfamiliar
 // format must go through tsnet's normal eager startup and migration.

@@ -21,13 +21,16 @@ impl Network {
         if config.ephemeral || !config.auth_key.is_empty() || !config.exit_node.is_empty() {
             return None;
         }
+        let override_url;
+        let server = if config.control_url.is_empty() {
+            override_url = std::env::var("TS_CONTROL_URL").unwrap_or_default();
+            &override_url
+        } else {
+            &config.control_url
+        };
         Some(Self {
             hostname: config.hostname.clone(),
-            control_url: if config.control_url.is_empty() {
-                std::env::var("TS_CONTROL_URL").unwrap_or_default()
-            } else {
-                config.control_url.clone()
-            },
+            control_url: concord_common::mesh::control_server(server).to_owned(),
             accept_routes: config.accept_routes,
         })
     }
