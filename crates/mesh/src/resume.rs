@@ -32,6 +32,8 @@ impl Network {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Resume {
     network: Network,
+    #[serde(default)]
+    pub(crate) node_id: String,
     local: Vec<String>,
     forward: Vec<String>,
     search: Vec<String>,
@@ -54,6 +56,11 @@ impl Resume {
             .collect();
         Self {
             network: network.clone(),
+            node_id: digest
+                .own
+                .as_ref()
+                .map(|p| p.id.clone())
+                .unwrap_or_default(),
             local: dns.local.clone(),
             forward: dns.forward.clone(),
             search: dns.search.clone(),

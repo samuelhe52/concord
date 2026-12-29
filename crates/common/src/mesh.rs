@@ -59,7 +59,7 @@ pub use control::{
 /// it inside the home directory, under that directory's checks. One network writes it, from
 /// one task at a time.
 pub trait StateFile: Send + Sync {
-    fn has_saved_login(&self) -> bool {
+    fn has_saved_login(&self, _node_id: &str) -> bool {
         false
     }
 

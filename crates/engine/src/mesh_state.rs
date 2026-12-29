@@ -46,7 +46,7 @@ const LOGIN_PROBE_LIMIT: u64 = 1 << 20;
 
 // Mirrors the vendored FileStore and ipn/ipnlocal/profiles.go. An unfamiliar
 // format must go through tsnet's normal eager startup and migration.
-fn active_profile(bytes: &[u8]) -> Option<()> {
+fn active_profile(bytes: &[u8], node_id: &str) -> Option<()> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Profile<'a> {
@@ -77,7 +77,11 @@ fn active_profile(bytes: &[u8]) -> Option<()> {
     let profiles = decode("_profiles")?;
     let known: HashMap<&str, Profile<'_>> = serde_json::from_slice(&profiles).ok()?;
     let profile = known.get(current.strip_prefix("profile-")?)?;
-    if profile.key != current || profile.node.is_empty() || state.get("_machinekey")?.is_empty() {
+    if profile.key != current
+        || profile.node.is_empty()
+        || profile.node != node_id
+        || state.get("_machinekey")?.is_empty()
+    {
         return None;
     }
     let prefs = decode(&current)?;
@@ -87,11 +91,11 @@ fn active_profile(bytes: &[u8]) -> Option<()> {
 }
 
 impl StateFile for HomeFile {
-    fn has_saved_login(&self) -> bool {
+    fn has_saved_login(&self, node_id: &str) -> bool {
         let state = self.path.with_file_name("tailscaled.state");
         self.home
             .read_bounded(state, LOGIN_PROBE_LIMIT)
-            .is_ok_and(|bytes| active_profile(&bytes).is_some())
+            .is_ok_and(|bytes| active_profile(&bytes, node_id).is_some())
     }
 
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
@@ -144,16 +148,16 @@ mod tests {
         let file = file_in(&dir);
         file.replace(b"[]").unwrap();
         let state = dir.path().join("net/tailscaled.state");
-        assert!(!file.has_saved_login());
+        assert!(!file.has_saved_login("peer"));
         std::fs::write(&state, b"").unwrap();
-        assert!(!file.has_saved_login());
+        assert!(!file.has_saved_login("peer"));
         let mut store = serde_json::json!({
             "_machinekey": STANDARD.encode("machine"),
             "_profiles": STANDARD.encode(br#"{"abcd":{"Key":"profile-abcd","NodeID":"peer"}}"#),
             "_current-profile": STANDARD.encode("profile-abcd"),
         });
         std::fs::write(&state, store.to_string()).unwrap();
-        assert!(!file.has_saved_login());
+        assert!(!file.has_saved_login("peer"));
         for logged_out in [false, true] {
             let prefs = serde_json::json!({
                 "LoggedOut": logged_out,
@@ -161,7 +165,8 @@ mod tests {
             });
             store["profile-abcd"] = STANDARD.encode(prefs.to_string()).into();
             std::fs::write(&state, store.to_string()).unwrap();
-            assert_eq!(file.has_saved_login(), !logged_out);
+            assert_eq!(file.has_saved_login("peer"), !logged_out);
+            assert!(!file.has_saved_login("other"));
         }
     }
 

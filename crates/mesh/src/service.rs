@@ -1193,12 +1193,11 @@ mod tests {
     #[derive(Default)]
     struct MemStateFile {
         contents: Mutex<Option<Vec<u8>>>,
-        login: AtomicBool,
     }
 
     impl StateFile for MemStateFile {
-        fn has_saved_login(&self) -> bool {
-            self.login.load(Ordering::SeqCst)
+        fn has_saved_login(&self, node_id: &str) -> bool {
+            node_id == "s"
         }
         fn read(&self) -> io::Result<Option<Vec<u8>>> {
             Ok(lock(&self.contents).clone())

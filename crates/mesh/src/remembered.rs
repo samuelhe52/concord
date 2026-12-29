@@ -271,7 +271,10 @@ impl SuffixStore {
             Saved::Network { resume, .. } => resume.clone(),
             Saved::Suffixes(_) => return None,
         };
-        self.file.as_ref()?.has_saved_login().then_some(saved)
+        self.file
+            .as_ref()?
+            .has_saved_login(&saved.node_id)
+            .then_some(saved)
     }
 
     #[cfg(test)]

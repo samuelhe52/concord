@@ -22,10 +22,7 @@ fn config() -> TailscaleMesh {
 }
 
 fn joined(digest: &str) -> Arc<MemStateFile> {
-    let file = Arc::new(MemStateFile {
-        login: AtomicBool::new(true),
-        ..Default::default()
-    });
+    let file = Arc::new(MemStateFile::default());
     let mut node = Tailnet::from_store(SuffixStore::open_for_test(file.clone()))
         .with_network(Network::for_resume(&config()));
     let _ = node.plan_update(digest, &[]).unwrap();
@@ -367,13 +364,12 @@ async fn saved_routes_leave_current_local_links_alone_and_follow_link_changes() 
 }
 
 #[tokio::test]
-async fn a_routing_cache_without_a_saved_login_starts_the_login_flow() {
+async fn a_routing_cache_from_another_node_cannot_defer_the_login_flow() {
     let tracked = Tracked::new();
     let starts = Arc::default();
     let mesh = mesh(&tracked, &starts, r#"{"state":"NeedsLogin"}"#);
-    let cache_only = joined(MAP);
-    cache_only.login.store(false, Ordering::SeqCst);
-    let _ = start_with(&mesh, cache_only).await;
+    let stale = joined(&MAP.replace(r#""id":"s""#, r#""id":"previous""#));
+    let _ = start_with(&mesh, stale).await;
     assert_ne!(mesh.status().await.state, MeshState::OnDemand);
     tokio::time::timeout(WAIT, async {
         let mut events = mesh.watch();
