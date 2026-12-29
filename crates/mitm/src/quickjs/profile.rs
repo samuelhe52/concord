@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+use rquickjs::convert::List;
 use rquickjs::{CatchResultExt, CaughtError, Context, Function, Promise, Runtime, Value};
 
 use crate::script::ScriptError;
@@ -18,7 +19,7 @@ const INPUT_BYTES_PER_SECOND: usize = 2 << 20;
 const TIME_FLOOR: Duration = Duration::from_secs(10);
 const MAX_CONSOLE_LINES: usize = 256;
 
-const CONSOLE: &str = r#"(() => {
+const PRELUDE: &str = r#"(() => {
   const log = globalThis.__log;
   delete globalThis.__log;
   const text = (values) => values.map((value) => {
@@ -28,6 +29,14 @@ const CONSOLE: &str = r#"(() => {
   globalThis.console = Object.fromEntries(
     ["log", "info", "warn", "error", "debug", "trace"].map((level) => [level, (...values) => log(level, text(values))]),
   );
+  const { getOwnPropertyDescriptor: own, hasOwn } = Object;
+  const stackOf = Function.prototype.call.bind(own(Error.prototype, "stack").get);
+  return error => {
+    const field = own(error, "message");
+    if (!field || !hasOwn(field, "value") || typeof field.value !== "string") return;
+    const stack = stackOf(error);
+    return [field.value, typeof stack === "string" ? stack : null];
+  };
 })();"#;
 
 /// What one run may take: the script blocks the config it makes, so a run that never ends
@@ -79,7 +88,7 @@ fn run(
     context
         .with(|ctx| {
             let explain = |error: CaughtError<'_>| describe(error, budget.memory);
-            install_console(&ctx, name).catch(&ctx).map_err(explain)?;
+            let job_details = install(&ctx, name).catch(&ctx).map_err(explain)?;
             ctx.eval::<Value<'_>, _>(script)
                 .catch(&ctx)
                 .map_err(explain)?;
@@ -93,9 +102,8 @@ fn run(
             })?;
             let result: Value<'_> = entry.call((parsed,)).catch(&ctx).map_err(explain)?;
             let result = match result.as_promise() {
-                Some(promise) => {
-                    settle(promise, budget.memory, deadline).map_err(|error| error.0)?
-                }
+                Some(promise) => settle(promise, &job_details, budget.memory, deadline)
+                    .map_err(|error| error.0)?,
                 None => result,
             };
             if result.is_undefined() || result.is_null() {
@@ -128,6 +136,7 @@ fn run(
 /// A job that throws fails the run only when `promise` never settles.
 fn settle<'js>(
     promise: &Promise<'js>,
+    job_details: &Function<'js>,
     memory: usize,
     deadline: Instant,
 ) -> Result<Value<'js>, ScriptError> {
@@ -148,14 +157,35 @@ fn settle<'js>(
                 }));
             }
             Err(error) if promise.state() == rquickjs::promise::PromiseState::Pending => {
-                failed.get_or_insert_with(|| explain(error));
+                failed.get_or_insert_with(|| describe_job(error, job_details, memory));
             }
             _ => {}
         }
     }
 }
 
-fn install_console(ctx: &rquickjs::Ctx<'_>, name: &str) -> rquickjs::Result<()> {
+fn describe_job<'js>(
+    error: CaughtError<'js>,
+    details: &Function<'js>,
+    memory: usize,
+) -> ScriptError {
+    let CaughtError::Exception(exception) = error else {
+        return ScriptError(describe(error, memory));
+    };
+    let internal = exception.is_uncatchable_error();
+    let Ok(List((message, stack))) = details
+        .call::<_, List<(String, Option<String>)>>((exception,))
+        .catch(details.ctx())
+    else {
+        return ScriptError("a job failed".to_string());
+    };
+    if internal && message == "out of memory" {
+        return ScriptError(memory_message(memory));
+    }
+    ScriptError(with_stack(message, stack))
+}
+
+fn install<'js>(ctx: &rquickjs::Ctx<'js>, name: &str) -> rquickjs::Result<Function<'js>> {
     let name = name.to_string();
     let lines = Cell::new(0usize);
     let log = move |level: String, text: rquickjs::CString<'_>| {
@@ -172,11 +202,15 @@ fn install_console(ctx: &rquickjs::Ctx<'_>, name: &str) -> rquickjs::Result<()> 
     };
     ctx.globals()
         .set("__log", Function::new(ctx.clone(), log)?)?;
-    ctx.eval::<(), _>(CONSOLE)
+    ctx.eval(PRELUDE)
+}
+
+fn memory_message(limit: usize) -> String {
+    format!("script ran out of memory (limit {} MiB)", limit >> 20)
 }
 
 fn out_of_memory(error: &CaughtError<'_>, limit: usize) -> Option<String> {
-    let message = format!("script ran out of memory (limit {} MiB)", limit >> 20);
+    let message = memory_message(limit);
     match error {
         CaughtError::Exception(exception)
             if exception
@@ -199,12 +233,16 @@ fn describe(error: CaughtError<'_>, memory: usize) -> String {
     match error {
         CaughtError::Exception(exception) => {
             let message = exception.message().unwrap_or_else(|| exception.to_string());
-            match exception.stack() {
-                Some(stack) if !stack.trim().is_empty() => format!("{message}\n{}", stack.trim()),
-                _ => message,
-            }
+            with_stack(message, exception.stack())
         }
         other => other.to_string(),
+    }
+}
+
+fn with_stack(message: String, stack: Option<String>) -> String {
+    match stack {
+        Some(stack) if !stack.trim().is_empty() => format!("{message}\n{}", stack.trim()),
+        _ => message,
     }
 }
 

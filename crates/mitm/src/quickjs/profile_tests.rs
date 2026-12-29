@@ -300,6 +300,7 @@ fn a_microtask_that_throws_does_not_fail_a_main_that_settles() {
         async function main(config) {
           queueMicrotask(() => {
             const error = new Error('stray');
+            Object.defineProperty(error, 'message', { get() { config.mode = 'global' } });
             error.data = new ArrayBuffer(4 << 20);
             throw error;
           });
