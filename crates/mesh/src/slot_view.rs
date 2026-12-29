@@ -25,7 +25,7 @@ use crate::tunnel::Tunnel;
 
 /// Immutable set of prior-generation snapshots and remembered suffixes held across handover,
 /// restart, sealing, or retirement (`§13.7 ① / ③.2`). Never touches disk.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct FrozenClaims {
     pub(crate) layers: Vec<Arc<Snapshot>>,
     pub(crate) names: Vec<String>,
@@ -45,11 +45,10 @@ impl FrozenClaims {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GuardOrigin {
     Handover,
     Restart,
-    Resume(Arc<crate::resume::Resume>),
 }
 
 /// Sole claim authority of a slot (`§13.7 ③.2`).
@@ -428,7 +427,7 @@ pub(crate) enum SlotEvent<'a> {
         lease: &'a AtomicBool,
     },
     Start(StartRequest<'a>),
-    Resume(StartRequest<'a>, crate::resume::Restored),
+    Resume(StartRequest<'a>, Arc<FrozenClaims>),
     Wake {
         generation: u64,
     },

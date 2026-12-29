@@ -15,6 +15,21 @@ pub struct Snapshot {
     pub reported: bool,
 }
 
+impl Snapshot {
+    pub(crate) fn with_links(&self, links: &[(IpAddr, u8)]) -> Arc<Self> {
+        let claims = if self.reported {
+            Claims::new(&self.digest, links)
+        } else {
+            Claims::guarded(&self.digest, links)
+        };
+        Arc::new(Self {
+            digest: self.digest.clone(),
+            claims,
+            reported: self.reported,
+        })
+    }
+}
+
 /// Snapshot writes are serialized by the owning slot state.
 pub(crate) struct Tailnet {
     snapshot: Arc<Snapshot>,
@@ -75,11 +90,11 @@ impl Tailnet {
             );
         }
         let persist = if digest.running() {
-            let resume = self
-                .network
-                .as_ref()
-                .map(|network| Resume::capture(network, &digest));
-            self.store.plan_save(claims.suffixes(), resume)
+            if self.network.is_none() {
+                self.store.plan_write(claims.suffixes())
+            } else {
+                None
+            }
         } else if !digest.starting() {
             self.store.plan_write(&[])
         } else {
@@ -91,6 +106,12 @@ impl Tailnet {
             reported: true,
         });
         Ok(persist)
+    }
+
+    pub(crate) fn plan_resume(&self) -> Option<SuffixWrite> {
+        let resume = Resume::capture(self.network.as_ref()?, &self.snapshot.digest);
+        self.store
+            .plan_save(self.snapshot.claims.suffixes(), Some(resume))
     }
 
     /// The routes `claims` leaves out that the last digest did not, which are the ones to
@@ -127,17 +148,13 @@ impl Tailnet {
         if !current.reported || !current.digest.running() {
             return;
         }
-        let claims = Claims::new(&current.digest, links);
-        for LeftOut { route, link } in self.newly_left_out(&claims) {
+        let refreshed = current.with_links(links);
+        for LeftOut { route, link } in self.newly_left_out(&refreshed.claims) {
             tracing::warn!(
                 "[Tailscale] the route {route} is left out: it overlaps this device's own network {link}"
             );
         }
-        self.snapshot = Arc::new(Snapshot {
-            digest: current.digest.clone(),
-            claims,
-            reported: true,
-        });
+        self.snapshot = refreshed;
     }
 
     pub(crate) fn snapshot(&self) -> Arc<Snapshot> {

@@ -28,7 +28,8 @@ fn joined(digest: &str) -> Arc<MemStateFile> {
     });
     let mut node = Tailnet::from_store(SuffixStore::open_for_test(file.clone()))
         .with_network(Network::for_resume(&config()));
-    assert!(node.plan_update(digest, &[]).unwrap().unwrap().commit());
+    let _ = node.plan_update(digest, &[]).unwrap();
+    assert!(node.plan_resume().unwrap().commit());
     file
 }
 
@@ -120,9 +121,12 @@ async fn a_failed_wake_keeps_the_old_subnets_in_the_tunnel() {
     let tracked = Tracked::new();
     let starter: NodeStarter =
         Arc::new(|_, _, _| Box::pin(async { Err(io::Error::other("library missing")) }));
-    let mut mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
+    let platform = Arc::new(crate::testing::TestPlatform::default());
+    let local = "192.0.2.7".parse().unwrap();
+    lock(&platform.links).push((local, 24));
+    let mut mesh = Mesh::with_starter(platform.clone(), tracked.tasks.clone(), starter);
     Arc::get_mut(&mut mesh).unwrap().host = concord_config::Platform::Ios;
-    let (claims, _) = active(&mesh).await;
+    let (claims, _) = start_with(&mesh, joined(MAP)).await;
     mesh.wake().unwrap();
     tokio::time::timeout(WAIT, async {
         let mut events = mesh.watch();
@@ -132,8 +136,14 @@ async fn a_failed_wake_keeps_the_old_subnets_in_the_tunnel() {
     })
     .await
     .unwrap();
+    assert!(mesh.status().await.pending_routes.is_empty());
+    lock(&platform.links).clear();
+    mesh.link_changed();
     assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
-    assert!(claims.subnet("192.0.2.7".parse().unwrap()).is_some());
+    assert!(claims.subnet(local).is_some());
+    lock(&platform.links).push((local, 24));
+    mesh.link_changed();
+    assert!(claims.subnet(local).is_none());
     finish(&mesh, tracked).await;
 }
 
@@ -193,7 +203,7 @@ async fn inbound_ports_start_the_node_on_boot_and_when_enabled_later() {
         let starts = Arc::default();
         let mesh = mesh(&tracked, &starts, NO_ROUTES);
         let probe = Arc::new(AdmissionProbe::default());
-        let file = joined(NO_ROUTES);
+        let file = joined(MAP);
         let stage = || {
             stage_spec(
                 &mesh,
@@ -218,6 +228,7 @@ async fn inbound_ports_start_the_node_on_boot_and_when_enabled_later() {
             .apply();
         if boot {
             mesh.reconcile(ReconcileGoal::StartCurrent).await;
+            assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
         }
         tokio::time::timeout(WAIT, async {
             let mut events = mesh.watch();
@@ -297,6 +308,13 @@ async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
         }
         assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
         assert!(claims.has_subnets());
+        mesh.stop().await;
+        mesh.reconcile(ReconcileGoal::StartCurrent).await;
+        assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
+        mesh.wake().unwrap();
+        while mesh.status().await.state != MeshState::Running {
+            events.changed().await.unwrap();
+        }
         lock(&bridge)
             .take()
             .unwrap()
@@ -304,6 +322,9 @@ async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
         while claims.has_subnets() {
             events.changed().await.unwrap();
         }
+        mesh.stop().await;
+        mesh.reconcile(ReconcileGoal::StartCurrent).await;
+        assert_eq!(mesh.status().await.state, MeshState::OnDemand);
         assert!(mesh.status().await.pending_routes.is_empty());
     })
     .await

@@ -26,7 +26,7 @@ use crate::remembered::DirTable;
 use crate::remembered::StateFile;
 #[cfg(any(test, feature = "test-support"))]
 use crate::remembered::{SharedWriteResultHook, WriteResultHook};
-use crate::resume::{Network, Restored};
+use crate::resume::Network;
 pub(crate) use crate::service_start::wait_on;
 pub use crate::service_start::{
     Committed, ReconcileGoal, ReconcileOutcome, Staged, StagedToken, TailscaleSpec,
@@ -35,8 +35,8 @@ use crate::service_start::{StartTask, run_start, tsnet_starter};
 #[cfg(test)]
 use crate::service_start::{load_library_with, node_config};
 use crate::slot::{
-    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, GenerationEnv, Inbound,
-    SameSlotDecision, SlotDeferred, SlotEvent, StartLease, StartRequest, TailnetSlot,
+    ApplyResult, ClosingTarget, CommitTarget, DirReceipts, ExitReason, FrozenClaims, GenerationEnv,
+    Inbound, SameSlotDecision, SlotDeferred, SlotEvent, StartLease, StartRequest, TailnetSlot,
     TeardownEvent,
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -137,7 +137,7 @@ pub struct MeshPlan {
     mesh: Arc<Mesh>,
     goal: ReconcileGoal,
     inbound: Option<Inbound>,
-    resume: Option<Restored>,
+    resume: Option<Arc<FrozenClaims>>,
     _right: OwnedMutexGuard<()>,
 }
 
@@ -250,7 +250,7 @@ impl Mesh {
         })
     }
 
-    fn restore(&self, goal: &ReconcileGoal) -> Option<Restored> {
+    fn restore(&self, goal: &ReconcileGoal) -> Option<Arc<FrozenClaims>> {
         if self.host != concord_config::Platform::Ios {
             return None;
         }
@@ -391,7 +391,7 @@ impl Mesh {
         spec: TailscaleSpec,
         target: CommitTarget,
         inbound: Option<Inbound>,
-        resume: Option<Restored>,
+        resume: Option<Arc<FrozenClaims>>,
     ) -> Committed {
         let prepared = self.prepare_candidate_commit(&spec, target, inbound.as_ref());
         match &prepared {
@@ -467,7 +467,7 @@ impl Mesh {
         Committed::AppliedWithFault(reason)
     }
 
-    fn start_current(self: &Arc<Self>, resume: Option<Restored>) -> Committed {
+    fn start_current(self: &Arc<Self>, resume: Option<Arc<FrozenClaims>>) -> Committed {
         loop {
             let (slot, attempt) = {
                 let current = self.lock_current();
@@ -505,7 +505,7 @@ impl Mesh {
         current: CurrentGuard<'_>,
         spec: TailscaleSpec,
         lease: StartLease<'_>,
-        resume: Option<Restored>,
+        resume: Option<Arc<FrozenClaims>>,
         deferreds: impl IntoIterator<Item = SlotDeferred>,
     ) -> Committed {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -747,7 +747,7 @@ mod tests {
 
     use super::*;
     use crate::launch::ManagedNode;
-    use crate::slot::{AddrVerdict, Authority, FrozenClaims, PublishedView};
+    use crate::slot::{AddrVerdict, Authority, PublishedView};
     use crate::slot_view::{ClaimsState, ExitReason, NameVerdict};
     use crate::testing::{login_ready, test_env, test_platform};
 

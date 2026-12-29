@@ -126,19 +126,20 @@ impl SlotState {
         Arc::new(FrozenClaims { layers, names })
     }
 
-    fn maybe_confirm(&mut self) -> bool {
+    fn maybe_confirm(&mut self) -> (bool, Option<SuffixWrite>) {
         if let SlotPhase::Active {
             tunnel: TunnelState::Ready(t),
-            authority: authority @ Authority::Guarded { .. },
+            authority,
             ..
         } = &mut self.phase
             && t.usable()
             && self.tailnet.snapshot().digest.running()
         {
+            let guarded = matches!(authority, Authority::Guarded { .. });
             *authority = Authority::Own;
-            true
+            (guarded, self.tailnet.plan_resume())
         } else {
-            false
+            (false, None)
         }
     }
 
@@ -192,7 +193,7 @@ impl SlotState {
                 ..
             } => ClosePlan::Sealed(self.freeze()),
             Authority::Guarded {
-                origin: GuardOrigin::Restart | GuardOrigin::Resume(_),
+                origin: GuardOrigin::Restart,
                 ..
             } => plan(Authority::Guarded {
                 frozen: self.freeze(),
@@ -421,7 +422,7 @@ impl SlotState {
     fn apply_start(
         &mut self,
         req: StartRequest<'_>,
-        resume: Option<crate::resume::Restored>,
+        resume: Option<Arc<FrozenClaims>>,
     ) -> StepOutcome {
         if let StartLease::Candidate(lease) = req.lease {
             self.consume_lease(lease);
@@ -453,8 +454,7 @@ impl SlotState {
             self.tailnet = self.tailnet.reset_preserving_suffixes();
         }
         let mut demand = None;
-        if !self.inbound.required()
-            && !self.phase.is_unhealthy()
+        if !self.phase.is_unhealthy()
             && !matches!(
                 authority,
                 Authority::Guarded {
@@ -462,16 +462,15 @@ impl SlotState {
                     ..
                 }
             )
-            && let Some(restored) = resume
+            && let Some(frozen) = resume
         {
             authority = Authority::Guarded {
-                frozen: Arc::new(FrozenClaims {
-                    layers: vec![restored.snapshot],
-                    names: Vec::new(),
-                }),
-                origin: GuardOrigin::Resume(restored.saved),
+                frozen,
+                origin: GuardOrigin::Restart,
             };
-            demand = Some(Arc::new(Notify::new()));
+            if !self.inbound.required() {
+                demand = Some(Arc::new(Notify::new()));
+            }
         }
         let mut attempt = req.attempt;
         attempt.generation = self.generation;
@@ -558,8 +557,9 @@ impl SlotState {
             before = Some(old);
         }
         let revoked = self.tunnel_moved(before);
-        self.maybe_confirm();
+        let (_, persist) = self.maybe_confirm();
         StepOutcome::plain(ApplyResult::Applied, SlotEffect::RepublishAndNotify)
+            .with_persist(persist)
             .with_revoked(revoked)
     }
 
@@ -580,13 +580,13 @@ impl SlotState {
             *claims = next;
         }
         let snapshot = self.tailnet.snapshot();
-        let confirmed = self.maybe_confirm();
+        let (confirmed, resume) = self.maybe_confirm();
         let effect = if confirmed || snapshot.digest.effective_state() == MeshState::NeedsLogin {
             SlotEffect::RepublishAndNotify
         } else {
             SlotEffect::Republish
         };
-        StepOutcome::plain(ApplyResult::Applied, effect).with_persist(persist)
+        StepOutcome::plain(ApplyResult::Applied, effect).with_persist(persist.or(resume))
     }
 
     fn apply_configure_stopped(&mut self, lease: &AtomicBool) -> StepOutcome {
@@ -718,23 +718,27 @@ impl SlotState {
                 links,
             } => self.apply_netmap(generation, json, links),
             SlotEvent::RefreshLinks { links } => {
-                if !self.phase.is_active() {
-                    return StepOutcome::rejected();
+                if self.phase.is_active() {
+                    self.tailnet.refresh_links(links);
                 }
-                self.tailnet.refresh_links(links);
-                if let SlotPhase::Active {
-                    authority:
-                        Authority::Guarded {
-                            frozen,
-                            origin: GuardOrigin::Resume(saved),
-                        },
-                    ..
-                } = &mut self.phase
-                {
-                    *frozen = Arc::new(FrozenClaims {
-                        layers: vec![saved.snapshot(links)],
-                        names: Vec::new(),
-                    });
+                match &mut self.phase {
+                    SlotPhase::Active {
+                        authority: Authority::Guarded { frozen, .. },
+                        ..
+                    }
+                    | SlotPhase::Failed {
+                        authority: Authority::Guarded { frozen, .. },
+                        ..
+                    }
+                    | SlotPhase::Sealed { frozen, .. }
+                        if !frozen.layers.is_empty() =>
+                    {
+                        for layer in &mut Arc::make_mut(frozen).layers {
+                            *layer = layer.with_links(links);
+                        }
+                    }
+                    SlotPhase::Active { .. } => {}
+                    _ => return StepOutcome::rejected(),
                 }
                 StepOutcome::plain(ApplyResult::Applied, SlotEffect::Republish)
             }

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::claims::Claims;
 use crate::digest::{Digest, Dns, Peer, Record};
+use crate::slot::FrozenClaims;
 use crate::tailnet::Snapshot;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,11 +39,6 @@ pub(crate) struct Resume {
     own: Vec<IpAddr>,
     peers: Vec<IpAddr>,
     routes: Vec<String>,
-}
-
-pub(crate) struct Restored {
-    pub(crate) saved: Arc<Resume>,
-    pub(crate) snapshot: Arc<Snapshot>,
 }
 
 impl Resume {
@@ -81,21 +77,13 @@ impl Resume {
     }
 
     pub(crate) fn restore(
-        self: Arc<Self>,
+        &self,
         network: &Network,
         links: &[(IpAddr, u8)],
-    ) -> Option<Restored> {
+    ) -> Option<Arc<FrozenClaims>> {
         if &self.network != network || self.own.is_empty() {
             return None;
         }
-        let snapshot = self.snapshot(links);
-        Some(Restored {
-            saved: self,
-            snapshot,
-        })
-    }
-
-    pub(crate) fn snapshot(&self, links: &[(IpAddr, u8)]) -> Arc<Snapshot> {
         let records = Digest {
             own: Some(Peer {
                 addrs: self.own.clone(),
@@ -121,9 +109,14 @@ impl Resume {
             },
             ..Digest::default()
         };
-        Arc::new(Snapshot {
+        let snapshot = Snapshot {
             claims: Claims::guarded(&records, links),
-            ..Snapshot::default()
-        })
+            digest: records,
+            reported: false,
+        };
+        Some(Arc::new(FrozenClaims {
+            layers: vec![Arc::new(snapshot)],
+            names: Vec::new(),
+        }))
     }
 }
