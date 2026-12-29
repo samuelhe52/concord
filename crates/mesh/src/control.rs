@@ -136,13 +136,18 @@ impl Digest {
             own: self.own.as_ref().map(peer),
             exit_node: self.exit_node.clone(),
             peers: self.peers.iter().map(peer).collect(),
+            pending_routes: Vec::new(),
         }
     }
 }
 
 impl PublishedView {
     pub(crate) fn mesh_status(&self) -> MeshStatus {
-        match &self.status {
+        let mut status = match &self.status {
+            ViewStatus::OnDemand(_) => MeshStatus {
+                state: MeshState::OnDemand,
+                ..Default::default()
+            },
             ViewStatus::Simple(state, error) => MeshStatus {
                 state: *state,
                 error: error.clone(),
@@ -150,7 +155,19 @@ impl PublishedView {
             },
             ViewStatus::Digest => self.snapshot.digest.status(None),
             ViewStatus::Login(login) => self.snapshot.digest.status(Some(login)),
+        };
+        if status.state != MeshState::Stopped
+            && let Some(frozen) = self.authority.frozen()
+        {
+            status.pending_routes = frozen
+                .layers
+                .iter()
+                .flat_map(|layer| layer.claims.routes())
+                .collect();
+            status.pending_routes.sort_unstable();
+            status.pending_routes.dedup();
         }
+        status
     }
 
     pub(crate) fn is_controllable(&self) -> bool {

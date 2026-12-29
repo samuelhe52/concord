@@ -214,8 +214,11 @@ pub(crate) struct Nodes {
 #[async_trait]
 impl NodeDialer for Nodes {
     async fn dial_via(&self, name: &str, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
-        lock(&self.dialed).push(name.to_string());
-        let _ = (cx, dst);
+        let dial = match cx.mesh_name() {
+            Some(host) if Some(host) == dst.domain() => format!("{name} {host}"),
+            _ => name.to_string(),
+        };
+        lock(&self.dialed).push(dial);
         Err(CoreError::UnknownNode(name.to_string()).into())
     }
 
@@ -235,8 +238,12 @@ pub(crate) fn joined_env(nodes: Arc<dyn NodeDialer>) -> DialEnv {
 
     #[async_trait]
     impl concord_common::mesh::MeshClaims for Tailnet {
-        fn name(&self, _host: &str) -> concord_common::mesh::NameClaim {
-            concord_common::mesh::NameClaim::No
+        fn name(&self, host: &str) -> concord_common::mesh::NameClaim {
+            use concord_common::mesh::NameClaim;
+            match host {
+                "saved.example" => NameClaim::Guarded,
+                _ => NameClaim::No,
+            }
         }
 
         fn addr(&self, ip: std::net::IpAddr) -> Option<Arc<str>> {

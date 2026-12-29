@@ -2,6 +2,12 @@
 
 Concord already takes these from the references; keep them unless the reference moves.
 
+- [language-neutral] **Starting a joined outbound Tailscale node on iOS** follows mihomo `3f27ef39` for the
+  first TCP dial, UDP association or DNS query. All three wait on the same start
+  (`adapter/outbound/tailscale.go:186-211`, `:349-350`, `:386-387`, `:433`). Concord also accepts an explicit
+  `mesh.wake` and keeps startup immediate for a first join, a changed identity or route setting, an ephemeral
+  node, a configured auth key or exit node and any inbound ports. Previously held names and addresses stay
+  guarded until the live node confirms them. `concord-mesh::service::tests::on_demand` covers these transitions.
 - [language-neutral] **An age secret key** is read only with its upper-case prefix, as mihomo reads it: its
   `metacubex/age 20260603010618` takes `AGE-SECRET-KEY-1` (X25519) and `AGE-SECRET-KEY-PQ-1` (post-quantum)
   (`parse.go:55-58`) and rejects an all-lowercase key. Concord takes only the X25519 one.

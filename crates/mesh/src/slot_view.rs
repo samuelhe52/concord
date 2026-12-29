@@ -6,7 +6,7 @@ use arc_swap::ArcSwap;
 use concord_common::mesh::{MeshLogin, MeshState, NameClaim};
 use concord_common::{DialEnv, SockOpts};
 use concord_proxy::stack::Retired;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::claims::{Claims, under_any};
@@ -25,7 +25,7 @@ use crate::tunnel::Tunnel;
 
 /// Immutable set of prior-generation snapshots and remembered suffixes held across handover,
 /// restart, sealing, or retirement (`§13.7 ① / ③.2`). Never touches disk.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct FrozenClaims {
     pub(crate) layers: Vec<Arc<Snapshot>>,
     pub(crate) names: Vec<String>,
@@ -83,6 +83,7 @@ pub(crate) enum SlotPhase {
     Active {
         authority: Authority,
         attempt: Attempt,
+        demand: Option<Arc<Notify>>,
         /// `None` while the node is still starting.
         launch: Option<Arc<Launch>>,
         gen_env: GenerationEnv,
@@ -141,6 +142,9 @@ impl SlotPhase {
                     .as_ref()
                     .map_or_else(String::new, |r| r.as_str().into()),
             ),
+            Self::Active {
+                demand: Some(wake), ..
+            } => ViewStatus::OnDemand(wake.clone()),
             Self::Active { launch: None, .. } => {
                 ViewStatus::Simple(MeshState::Starting, String::new())
             }
@@ -423,6 +427,10 @@ pub(crate) enum SlotEvent<'a> {
         lease: &'a AtomicBool,
     },
     Start(StartRequest<'a>),
+    Resume(StartRequest<'a>, Arc<FrozenClaims>),
+    Wake {
+        generation: u64,
+    },
     RegisterLaunch {
         id: u64,
         generation: u64,
@@ -505,6 +513,7 @@ pub(crate) enum AddrVerdict {
 /// Public lifecycle projection captured atomically inside `PublishedView`.
 #[derive(Clone, Debug)]
 pub(crate) enum ViewStatus {
+    OnDemand(Arc<Notify>),
     Simple(MeshState, String),
     Digest,
     /// The digest, overridden by the tunnel waiting for this login.

@@ -752,6 +752,17 @@
       }
     },
     {
+      "name": "mesh.wake",
+      "kind": "unary",
+      "exec": "serial",
+      "params": {
+        "$ref": "#/$defs/MeshParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Empty"
+      }
+    },
+    {
       "name": "mesh.setExitNode",
       "kind": "unary",
       "exec": "serial",
@@ -5785,6 +5796,13 @@
           "items": {
             "$ref": "#/$defs/MeshPeer"
           }
+        },
+        "pendingRoutes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Subnets to keep routed to the core until the node confirms its routes."
         }
       },
       "required": [
@@ -5809,6 +5827,11 @@
           "type": "string",
           "const": "starting",
           "description": "Coming up. A node state the core does not know is reported as this too."
+        },
+        {
+          "type": "string",
+          "const": "onDemand",
+          "description": "Waiting for traffic or an explicit mesh.wake."
         },
         {
           "type": "string",

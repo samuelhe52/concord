@@ -16,7 +16,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::{Attempt, AttemptExit, Launch};
 use crate::service::NodeStarter;
-use crate::slot::{DirReceipts, ExitReason, GenerationEnv, SlotEvent, StagedGuard, TailnetSlot};
+use crate::slot::{
+    ApplyResult, DirReceipts, ExitReason, GenerationEnv, SlotEvent, StagedGuard, TailnetSlot,
+    ViewStatus,
+};
 use crate::slot_view::{AdmitResult, NodeIdentity};
 use crate::tunnel::Start;
 
@@ -176,6 +179,27 @@ pub(crate) async fn run_start(task: StartTask) {
     let cancel = task.attempt.stop.clone();
     let exit_guard = RunStartExit(Arc::new(Mutex::new(Some(task.exit))));
     let exit_slot = exit_guard.0.clone();
+    let slot = task.spec.slot();
+    let generation = task.attempt.generation;
+    {
+        let view = slot.view();
+        if generation != view.generation {
+            return;
+        }
+        if let ViewStatus::OnDemand(wake) = &view.status {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                () = wake.notified() => {}
+            }
+            if !matches!(
+                slot.apply(SlotEvent::Wake { generation }),
+                ApplyResult::Applied
+            ) {
+                return;
+            }
+        }
+    }
     match task.receipts.admit(&task.canonical_dir, &cancel).await {
         AdmitResult::Ready => {}
         AdmitResult::Cancelled => return,
