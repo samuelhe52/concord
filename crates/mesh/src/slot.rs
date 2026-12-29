@@ -46,9 +46,20 @@ struct SlotState {
 }
 
 impl ClosePlan {
+    fn frozen_mut(&mut self) -> Option<&mut Arc<FrozenClaims>> {
+        match self {
+            Self::Stopped(Authority::Guarded { frozen, .. })
+            | Self::Failed(Authority::Guarded { frozen, .. })
+            | Self::Sealed(frozen)
+            | Self::Retired(frozen) => Some(frozen),
+            _ => None,
+        }
+    }
+
     fn upgrade_to_retired(&mut self, freeze: impl FnOnce() -> Arc<FrozenClaims>) {
         if !matches!(self, Self::Retired(_)) {
-            *self = Self::Retired(freeze());
+            let frozen = self.frozen_mut().map_or_else(freeze, |kept| kept.clone());
+            *self = Self::Retired(frozen);
         }
     }
 }
@@ -711,10 +722,12 @@ impl SlotState {
                 links,
             } => self.apply_netmap(generation, json, links),
             SlotEvent::RefreshLinks { links } => {
-                if self.phase.is_active() {
+                let active = self.phase.is_active();
+                if active {
                     self.tailnet.refresh_links(links);
                 }
-                match &mut self.phase {
+                let mut effect = SlotEffect::Republish;
+                let held = match &mut self.phase {
                     SlotPhase::Active {
                         authority: Authority::Guarded { frozen, .. },
                         ..
@@ -723,17 +736,21 @@ impl SlotState {
                         authority: Authority::Guarded { frozen, .. },
                         ..
                     }
-                    | SlotPhase::Sealed { frozen, .. }
-                        if !frozen.layers.is_empty() =>
-                    {
-                        for layer in &mut Arc::make_mut(frozen).layers {
-                            *layer = layer.with_links(links);
-                        }
+                    | SlotPhase::Sealed { frozen, .. } => Some(frozen),
+                    SlotPhase::Closing { plan, .. } => {
+                        effect = SlotEffect::None;
+                        plan.frozen_mut()
                     }
-                    SlotPhase::Active { .. } => {}
-                    _ => return StepOutcome::rejected(),
+                    _ => None,
+                };
+                if let Some(frozen) = held.filter(|f| !f.layers.is_empty()) {
+                    for layer in &mut Arc::make_mut(frozen).layers {
+                        *layer = layer.with_links(links);
+                    }
+                } else if !active {
+                    return StepOutcome::rejected();
                 }
-                StepOutcome::plain(ApplyResult::Applied, SlotEffect::Republish)
+                StepOutcome::plain(ApplyResult::Applied, effect)
             }
             SlotEvent::Fail {
                 attempt_id,

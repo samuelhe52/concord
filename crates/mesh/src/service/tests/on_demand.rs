@@ -145,6 +145,33 @@ async fn a_failed_wake_keeps_the_old_subnets_in_the_tunnel() {
 }
 
 #[tokio::test]
+async fn a_link_change_during_wake_teardown_reaches_the_failed_view() {
+    let tracked = Tracked::new();
+    let platform = Arc::new(crate::testing::TestPlatform::default());
+    let mut mesh = mesh(&tracked, &Arc::default(), MAP);
+    Arc::get_mut(&mut mesh).unwrap().platform = platform.clone();
+    let (claims, _) = active(&mesh).await;
+    mesh.wake().unwrap();
+    let slot = mesh.inner.active.load_full();
+    let attempt = slot
+        .declare_teardown(TeardownEvent::Admin {
+            target: ClosingTarget::Failed,
+            reason: Some(ExitReason::StartFailed("startup failed".into())),
+        })
+        .unwrap();
+    let local = "192.0.2.7".parse().unwrap();
+    lock(&platform.links).push((local, 24));
+    mesh.refresh_pending_routes();
+    attempt.revoke();
+    slot.finish_close(attempt.id);
+    let status = mesh.status().await;
+    assert_eq!(status.state, MeshState::Failed);
+    assert!(status.pending_routes.is_empty());
+    assert!(claims.subnet(local).is_none());
+    finish(&mesh, tracked).await;
+}
+
+#[tokio::test]
 async fn first_subnet_datagram_waits_for_the_new_stack() {
     let tracked = Tracked::new();
     let starts = Arc::default();
