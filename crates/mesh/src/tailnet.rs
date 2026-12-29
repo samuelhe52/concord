@@ -51,11 +51,6 @@ impl Tailnet {
         self
     }
 
-    pub(crate) fn resume(&self) -> Option<Arc<Snapshot>> {
-        let network = self.network.as_ref()?;
-        self.store.resume()?.restore(network)
-    }
-
     pub(crate) fn store(&self) -> Arc<SuffixStore> {
         self.store.clone()
     }

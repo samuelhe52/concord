@@ -45,10 +45,11 @@ impl FrozenClaims {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GuardOrigin {
     Handover,
     Restart,
+    Resume(Arc<crate::resume::Resume>),
 }
 
 /// Sole claim authority of a slot (`§13.7 ③.2`).
@@ -427,6 +428,7 @@ pub(crate) enum SlotEvent<'a> {
         lease: &'a AtomicBool,
     },
     Start(StartRequest<'a>),
+    Resume(StartRequest<'a>, crate::resume::Restored),
     Wake {
         generation: u64,
     },

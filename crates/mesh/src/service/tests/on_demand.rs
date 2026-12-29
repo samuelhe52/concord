@@ -51,9 +51,12 @@ fn mesh(tracked: &Tracked, starts: &Arc<AtomicUsize>, digest: &'static str) -> A
     mesh
 }
 
-async fn active(mesh: &Arc<Mesh>) -> (Arc<dyn MeshClaims>, Arc<dyn Outbound>) {
+async fn start_with(
+    mesh: &Arc<Mesh>,
+    file: Arc<MemStateFile>,
+) -> (Arc<dyn MeshClaims>, Arc<dyn Outbound>) {
     let staged = mesh
-        .stage(&config(), Path::new("tailnet"), &[], Some(joined(MAP)))
+        .stage(&config(), Path::new("tailnet"), &[], Some(file))
         .await
         .unwrap();
     let spec = staged.token.into_spec(test_env(), SockOpts::default());
@@ -65,11 +68,16 @@ async fn active(mesh: &Arc<Mesh>) -> (Arc<dyn MeshClaims>, Arc<dyn Outbound>) {
         mesh.reconcile(ReconcileGoal::StartCurrent).await,
         ReconcileOutcome::Applied
     );
+    (staged.claims, staged.outbound)
+}
+
+async fn active(mesh: &Arc<Mesh>) -> (Arc<dyn MeshClaims>, Arc<dyn Outbound>) {
+    let handles = start_with(mesh, joined(MAP)).await;
     let status = mesh.status().await;
     assert_eq!(status.state, MeshState::OnDemand);
     assert_eq!(status.pending_routes, ["192.0.2.0/24"]);
     assert!(status.peers.is_empty());
-    (staged.claims, staged.outbound)
+    handles
 }
 
 async fn finish(mesh: &Mesh, tracked: Tracked) {
@@ -297,5 +305,30 @@ async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
     })
     .await
     .unwrap();
+    finish(&mesh, tracked).await;
+}
+
+#[tokio::test]
+async fn saved_routes_leave_current_local_links_alone_and_follow_link_changes() {
+    let tracked = Tracked::new();
+    let starts = Arc::default();
+    let mut mesh = mesh(&tracked, &starts, MAP);
+    let platform = Arc::new(crate::testing::TestPlatform::default());
+    let link = ("192.0.2.8".parse().unwrap(), 26);
+    lock(&platform.links).push(link);
+    Arc::get_mut(&mut mesh).unwrap().platform = platform.clone();
+    let (claims, _) = start_with(&mesh, joined(MAP)).await;
+    let local = "192.0.2.7".parse().unwrap();
+    assert!(claims.subnet(local).is_none());
+    assert!(mesh.status().await.pending_routes.is_empty());
+    lock(&platform.links).clear();
+    mesh.link_changed();
+    assert!(claims.subnet(local).is_some());
+    assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
+    lock(&platform.links).push(link);
+    mesh.link_changed();
+    assert!(claims.subnet(local).is_none());
+    assert_eq!(mesh.status().await.state, MeshState::OnDemand);
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
     finish(&mesh, tracked).await;
 }

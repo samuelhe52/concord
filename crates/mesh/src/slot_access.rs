@@ -372,6 +372,13 @@ impl TailnetSlot {
         phase.is_active() || phase.is_closing()
     }
 
+    pub(crate) fn can_resume(&self) -> bool {
+        matches!(
+            self.lock_state().phase,
+            SlotPhase::Staged { .. } | SlotPhase::Stopped { .. }
+        )
+    }
+
     pub(crate) fn wake(&self) -> io::Result<()> {
         let state = self.lock_state();
         let SlotPhase::Active { demand, .. } = &state.phase else {

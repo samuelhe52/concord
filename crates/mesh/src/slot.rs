@@ -192,7 +192,7 @@ impl SlotState {
                 ..
             } => ClosePlan::Sealed(self.freeze()),
             Authority::Guarded {
-                origin: GuardOrigin::Restart,
+                origin: GuardOrigin::Restart | GuardOrigin::Resume(_),
                 ..
             } => plan(Authority::Guarded {
                 frozen: self.freeze(),
@@ -418,7 +418,11 @@ impl SlotState {
         }
     }
 
-    fn apply_start(&mut self, req: StartRequest<'_>) -> StepOutcome {
+    fn apply_start(
+        &mut self,
+        req: StartRequest<'_>,
+        resume: Option<crate::resume::Restored>,
+    ) -> StepOutcome {
         if let StartLease::Candidate(lease) = req.lease {
             self.consume_lease(lease);
         }
@@ -458,15 +462,14 @@ impl SlotState {
                     ..
                 }
             )
-            && let Some(snapshot) = self.tailnet.resume()
+            && let Some(restored) = resume
         {
-            let frozen = Arc::new(FrozenClaims {
-                layers: vec![snapshot],
-                names: Vec::new(),
-            });
             authority = Authority::Guarded {
-                frozen,
-                origin: GuardOrigin::Restart,
+                frozen: Arc::new(FrozenClaims {
+                    layers: vec![restored.snapshot],
+                    names: Vec::new(),
+                }),
+                origin: GuardOrigin::Resume(restored.saved),
             };
             demand = Some(Arc::new(Notify::new()));
         }
@@ -687,7 +690,8 @@ impl SlotState {
                 };
                 StepOutcome::plain(ApplyResult::Applied, effect)
             }
-            SlotEvent::Start(req) => self.apply_start(req),
+            SlotEvent::Start(req) => self.apply_start(req, None),
+            SlotEvent::Resume(req, restored) => self.apply_start(req, Some(restored)),
             SlotEvent::Wake { generation } => {
                 if self.generation == generation
                     && let SlotPhase::Active { demand, .. } = &mut self.phase
@@ -718,6 +722,20 @@ impl SlotState {
                     return StepOutcome::rejected();
                 }
                 self.tailnet.refresh_links(links);
+                if let SlotPhase::Active {
+                    authority:
+                        Authority::Guarded {
+                            frozen,
+                            origin: GuardOrigin::Resume(saved),
+                        },
+                    ..
+                } = &mut self.phase
+                {
+                    *frozen = Arc::new(FrozenClaims {
+                        layers: vec![saved.snapshot(links)],
+                        names: Vec::new(),
+                    });
+                }
                 StepOutcome::plain(ApplyResult::Applied, SlotEffect::Republish)
             }
             SlotEvent::Fail {

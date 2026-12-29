@@ -40,6 +40,11 @@ pub(crate) struct Resume {
     routes: Vec<String>,
 }
 
+pub(crate) struct Restored {
+    pub(crate) saved: Arc<Resume>,
+    pub(crate) snapshot: Arc<Snapshot>,
+}
+
 impl Resume {
     pub(crate) fn capture(network: &Network, digest: &Digest) -> Self {
         let dns = &digest.dns;
@@ -75,10 +80,22 @@ impl Resume {
         }
     }
 
-    pub(crate) fn restore(&self, network: &Network) -> Option<Arc<Snapshot>> {
+    pub(crate) fn restore(
+        self: Arc<Self>,
+        network: &Network,
+        links: &[(IpAddr, u8)],
+    ) -> Option<Restored> {
         if &self.network != network || self.own.is_empty() {
             return None;
         }
+        let snapshot = self.snapshot(links);
+        (!snapshot.claims.is_empty()).then_some(Restored {
+            saved: self,
+            snapshot,
+        })
+    }
+
+    pub(crate) fn snapshot(&self, links: &[(IpAddr, u8)]) -> Arc<Snapshot> {
         let records = Digest {
             own: Some(Peer {
                 addrs: self.own.clone(),
@@ -104,14 +121,9 @@ impl Resume {
             },
             ..Digest::default()
         };
-        // The host filters overlapping subnets against its current links. These records
-        // guard the first packet until live claims can apply the same check.
-        let claims = Claims::from_records(&records, &[]);
-        (!claims.is_empty()).then(|| {
-            Arc::new(Snapshot {
-                claims,
-                ..Snapshot::default()
-            })
+        Arc::new(Snapshot {
+            claims: Claims::from_records(&records, links),
+            ..Snapshot::default()
         })
     }
 }

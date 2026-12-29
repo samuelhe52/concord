@@ -26,6 +26,7 @@ use crate::remembered::DirTable;
 use crate::remembered::StateFile;
 #[cfg(any(test, feature = "test-support"))]
 use crate::remembered::{SharedWriteResultHook, WriteResultHook};
+use crate::resume::{Network, Restored};
 pub(crate) use crate::service_start::wait_on;
 pub use crate::service_start::{
     Committed, ReconcileGoal, ReconcileOutcome, Staged, StagedToken, TailscaleSpec,
@@ -136,6 +137,7 @@ pub struct MeshPlan {
     mesh: Arc<Mesh>,
     goal: ReconcileGoal,
     inbound: Option<Inbound>,
+    resume: Option<Restored>,
     _right: OwnedMutexGuard<()>,
 }
 
@@ -158,13 +160,13 @@ impl MeshPlan {
             ReconcileGoal::Clear => self.mesh.clear(),
             ReconcileGoal::ConfigureStopped(spec) => {
                 self.mesh
-                    .commit_candidate(spec, CommitTarget::Stopped, inbound)
+                    .commit_candidate(spec, CommitTarget::Stopped, inbound, None)
             }
             ReconcileGoal::EnsureRunning(spec) => {
                 self.mesh
-                    .commit_candidate(spec, CommitTarget::Running, inbound)
+                    .commit_candidate(spec, CommitTarget::Running, inbound, self.resume)
             }
-            ReconcileGoal::StartCurrent => self.mesh.start_current(),
+            ReconcileGoal::StartCurrent => self.mesh.start_current(self.resume),
         }
     }
 }
@@ -241,10 +243,33 @@ impl Mesh {
         }
         Ok(MeshPlan {
             mesh: Arc::clone(self),
+            resume: self.restore(&goal),
             goal,
             inbound: None,
             _right: right,
         })
+    }
+
+    fn restore(&self, goal: &ReconcileGoal) -> Option<Restored> {
+        if self.host != concord_config::Platform::Ios {
+            return None;
+        }
+        let current;
+        let spec = match goal {
+            ReconcileGoal::StartCurrent => {
+                current = self.lock_current().spec.clone()?;
+                &current
+            }
+            ReconcileGoal::EnsureRunning(spec) => spec,
+            _ => return None,
+        };
+        if !spec.slot().can_resume() {
+            return None;
+        }
+        let store = spec.slot().suffix_store();
+        let saved = store.resume()?;
+        let network = Network::for_resume(spec.mesh_config())?;
+        saved.restore(&network, &self.platform.local_prefixes())
     }
 
     fn is_stale(&self, current: &CurrentState, spec: &TailscaleSpec) -> bool {
@@ -366,6 +391,7 @@ impl Mesh {
         spec: TailscaleSpec,
         target: CommitTarget,
         inbound: Option<Inbound>,
+        resume: Option<Restored>,
     ) -> Committed {
         let prepared = self.prepare_candidate_commit(&spec, target, inbound.as_ref());
         match &prepared {
@@ -423,7 +449,7 @@ impl Mesh {
             CommitTarget::Running => {
                 let lease = spec.token.guard.clone();
                 let lease = StartLease::Candidate(lease.active_flag());
-                self.spawn_start_locked(current, spec, lease, deferreds)
+                self.spawn_start_locked(current, spec, lease, resume, deferreds)
             }
         }
     }
@@ -441,7 +467,7 @@ impl Mesh {
         Committed::AppliedWithFault(reason)
     }
 
-    fn start_current(self: &Arc<Self>) -> Committed {
+    fn start_current(self: &Arc<Self>, resume: Option<Restored>) -> Committed {
         loop {
             let (slot, attempt) = {
                 let current = self.lock_current();
@@ -459,7 +485,13 @@ impl Mesh {
                     SameSlotDecision::AssistTeardown(attempt) => (spec_ref.slot().clone(), attempt),
                     SameSlotDecision::Ready => {
                         let spec = spec_ref.clone();
-                        return self.spawn_start_locked(current, spec, StartLease::Current, []);
+                        return self.spawn_start_locked(
+                            current,
+                            spec,
+                            StartLease::Current,
+                            resume,
+                            [],
+                        );
                     }
                 }
             };
@@ -473,6 +505,7 @@ impl Mesh {
         current: CurrentGuard<'_>,
         spec: TailscaleSpec,
         lease: StartLease<'_>,
+        resume: Option<Restored>,
         deferreds: impl IntoIterator<Item = SlotDeferred>,
     ) -> Committed {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
@@ -488,11 +521,15 @@ impl Mesh {
             gen_env.env.clone(),
             &self.tasks,
         );
-        let start = SlotEvent::Start(StartRequest {
+        let request = StartRequest {
             attempt: attempt.clone(),
             gen_env: gen_env.clone(),
             lease,
-        });
+        };
+        let start = match resume {
+            Some(restored) => SlotEvent::Resume(request, restored),
+            None => SlotEvent::Start(request),
+        };
         let (start_res, start_deferred) = spec.slot().apply_deferred(start, refused);
         let deferreds = std::iter::once(start_deferred).chain(deferreds);
         let ApplyResult::Started { generation } = start_res else {
