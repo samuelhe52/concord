@@ -59,7 +59,7 @@ Dependencies that need a note:
   the BSD-3-Clause terms below. Concord uses the unmodified crate from crates.io; its source is at
   https://github.com/mullvad/gotatun.
 - **russh 0.65** (SSH outbound): Apache-2.0.
-- **rquickjs 0.15** (MITM scripts): MIT, Copyright (c) 2020 Mees Delzenne. It embeds QuickJS, which is MIT.
+- **rquickjs 0.15** (MITM scripts): MIT, Copyright (c) 2020 Mees Delzenne. It embeds QuickJS-ng.
 - **boring / boring-sys 5.4** (BoringSSL for client fingerprints): `boring` is Apache-2.0 and `boring-sys` is MIT. The
   BoringSSL sources `boring-sys` builds were not audited for this file. `aws-lc-rs` and `aws-lc-sys` declare ISC, MIT, MIT-0,
   BSD-3-Clause and Apache-2.0 terms; the `fips` feature stays off because `aws-lc-fips-sys` declares the OpenSSL licence.
@@ -166,6 +166,13 @@ Applies to v2fly/v2ray-core (Copyright (c) 2015-2025 V2Fly Community), meow-rs (
 (Copyright (c) 2021-2023 Alex Lau), shadowsocks-rust (Copyright (c) 2017 Y. T. Chung), smux (Copyright (c) 2016-2017
 xtaci), Hysteria (Copyright (c) 2021 Toby), rquickjs (Copyright (c) 2020 Mees Delzenne) and
 amneziawg-go (Copyright (C) 2017-2025 WireGuard LLC).
+
+Also applies to QuickJS-ng and the regression scripts adapted in `crates/mitm/src/quickjs/tests/engine.rs`.
+
+    Copyright (c) 2017-2026 Fabrice Bellard
+    Copyright (c) 2017-2024 Charlie Gordon
+    Copyright (c) 2023-2026 Ben Noordhuis
+    Copyright (c) 2023-2026 Saúl Ibarra Corretgé
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
