@@ -93,12 +93,9 @@ fn run(
             })?;
             let result: Value<'_> = entry.call((parsed,)).catch(&ctx).map_err(explain)?;
             let result = match result.as_promise() {
-                Some(promise) => settle(promise).catch(&ctx).map_err(|error| match error {
-                    CaughtError::Error(rquickjs::Error::WouldBlock) => {
-                        format!("{ENTRY}() returned a Promise that did not settle")
-                    }
-                    other => explain(other),
-                })?,
+                Some(promise) => {
+                    settle(promise, budget.memory, deadline).map_err(|error| error.0)?
+                }
                 None => result,
             };
             if result.is_undefined() || result.is_null() {
@@ -129,25 +126,31 @@ fn run(
 }
 
 /// A job that throws fails the run only when `promise` never settles.
-fn settle<'js>(promise: &Promise<'js>) -> rquickjs::Result<Value<'js>> {
+fn settle<'js>(
+    promise: &Promise<'js>,
+    memory: usize,
+    deadline: Instant,
+) -> Result<Value<'js>, ScriptError> {
     let ctx = promise.ctx();
+    let explain = |error| ScriptError(describe(error, memory));
     let mut failed = None;
     loop {
-        match promise.finish() {
-            Err(rquickjs::Error::Exception) => {
-                let thrown = ctx.catch();
-                if let Some(settled) = promise.result() {
-                    return settled;
-                }
-                failed.get_or_insert(thrown);
+        if let Some(result) = promise.result() {
+            return result.catch(ctx).map_err(explain);
+        }
+        if Instant::now() >= deadline {
+            return Err(ScriptError("interrupted".to_string()));
+        }
+        match super::bytecode::execute_job(ctx).catch(ctx) {
+            Ok(false) => {
+                return Err(failed.unwrap_or_else(|| {
+                    ScriptError(format!("{ENTRY}() returned a Promise that did not settle"))
+                }));
             }
-            Err(rquickjs::Error::WouldBlock) => {
-                return Err(match failed {
-                    Some(thrown) => ctx.throw(thrown),
-                    None => rquickjs::Error::WouldBlock,
-                });
+            Err(error) if promise.state() == rquickjs::promise::PromiseState::Pending => {
+                failed.get_or_insert_with(|| explain(error));
             }
-            settled => return settled,
+            _ => {}
         }
     }
 }

@@ -120,6 +120,23 @@ pub(super) fn copy_bytes(array: &TypedArray<'_, u8>) -> Vec<u8> {
     bytes.map(<[u8]>::to_vec).unwrap_or_default()
 }
 
+#[allow(
+    unsafe_code,
+    reason = "rquickjs 0.15 retains each failed job's exception in a runtime queue"
+)]
+pub(super) fn execute_job(ctx: &Ctx<'_>) -> rquickjs::Result<bool> {
+    let mut job_ctx = std::ptr::null_mut();
+    // SAFETY: ctx keeps the runtime locked and alive. The returned context is borrowed.
+    let status = unsafe {
+        qjs::JS_ExecutePendingJob(qjs::JS_GetRuntime(ctx.as_raw().as_ptr()), &mut job_ctx)
+    };
+    match status {
+        ..0 => Err(rquickjs::Error::Exception),
+        0 => Ok(false),
+        _ => Ok(true),
+    }
+}
+
 fn thrown(ctx: &Ctx<'_>) -> Thrown {
     let value = ctx.catch();
     Thrown(match value.as_exception() {

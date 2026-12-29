@@ -85,6 +85,11 @@ fn reports_a_promise_that_never_settles() {
     .unwrap_err();
 
     assert!(error.contains("did not settle"), "{error}");
+
+    let script = "function main() { queueMicrotask(() => { throw new Error('bad profile') }); \
+        return new Promise(() => {}) }";
+    let error = run(script, json!({})).unwrap_err();
+    assert!(error.starts_with("bad profile\n"), "{error}");
 }
 
 #[test]
@@ -115,19 +120,20 @@ fn reports_a_syntax_error_with_its_location() {
 
 #[test]
 fn stops_a_script_that_never_finishes() {
-    let started = Instant::now();
-    let error = evaluate_within(
+    let budget = Budget {
+        time: Duration::from_millis(100),
+        ..Budget::for_input(2)
+    };
+    for script in [
         "function main() { while (true) {} }",
-        "{}",
-        Budget {
-            time: Duration::from_millis(100),
-            ..Budget::for_input(2)
-        },
-    )
-    .unwrap_err();
-
-    assert!(error.contains("interrupted"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(5));
+        "function retry() { queueMicrotask(retry); throw new Error('retry') } \
+         function main() { queueMicrotask(retry); return new Promise(() => {}) }",
+    ] {
+        let started = Instant::now();
+        let error = evaluate_within(script, "{}", budget).unwrap_err();
+        assert!(error.contains("interrupted"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 }
 
 #[test]
@@ -290,10 +296,20 @@ fn says_memory_ran_out_inside_an_async_main() {
 
 #[test]
 fn a_microtask_that_throws_does_not_fail_a_main_that_settles() {
-    let script = "async function main(config) { \
-        queueMicrotask(() => { throw new Error('stray') }); \
-        await null; config.mode = 'global'; return config }";
-    assert_eq!(run(script, json!({})).unwrap(), json!({ "mode": "global" }));
+    let script = r#"
+        async function main(config) {
+          queueMicrotask(() => {
+            const error = new Error('stray');
+            error.data = new ArrayBuffer(4 << 20);
+            throw error;
+          });
+          await null;
+          config.size = new ArrayBuffer(4 << 20).byteLength;
+          return config;
+        }
+    "#;
+    let result = evaluate_within(script, "{}", with_memory(6 * MIB)).unwrap();
+    assert_eq!(result, json!({ "size": 4 * MIB }).to_string());
 
     let settles = "function main() { return new Promise((resolve) => { \
         queueMicrotask(() => { resolve({ mode: 'rule' }); throw new Error('stray') }) }) }";
