@@ -44,15 +44,25 @@ const _: () = {
     assert!(std::mem::offset_of!(Batch, data) == 4 + 6 * BATCH);
 };
 
-pub(super) struct TxRing(RefCell<NonNull<RawTxRing>>);
+pub(super) type WakeFn = unsafe extern "C" fn(i64);
+
+pub(super) struct TxRing {
+    raw: RefCell<NonNull<RawTxRing>>,
+    handle: i64,
+    wake: WakeFn,
+}
 
 impl TxRing {
-    pub(super) unsafe fn from_raw(ptr: *mut RawTxRing) -> Option<Self> {
-        NonNull::new(ptr).map(|p| Self(RefCell::new(p)))
+    pub(super) unsafe fn from_raw(ptr: *mut RawTxRing, handle: i64, wake: WakeFn) -> Option<Self> {
+        NonNull::new(ptr).map(|p| Self {
+            raw: RefCell::new(p),
+            handle,
+            wake,
+        })
     }
 
     pub(super) fn send<'p>(&self, packets: impl IntoIterator<Item = (&'p [u8], u16)>) -> usize {
-        let ptr = self.0.borrow_mut();
+        let ptr = self.raw.borrow_mut();
         // SAFETY: cts_stop frees the queue only in Node::drop. The borrow excludes
         // even a reentrant iterator. Go mutates only atomics and published slots.
         let q = unsafe { ptr.as_ref() };
@@ -69,8 +79,13 @@ impl TxRing {
             sent += slot.fill(&mut input);
             if slot.count != 0 {
                 q.tail.store(tail.wrapping_add(1), SeqCst);
-                if q.go_parked.load(SeqCst) != 0 && q.go_parked.swap(0, SeqCst) != 0 {
-                    q.notify();
+                if q.go_parked.load(SeqCst) != 0 {
+                    match q.go_parked.swap(0, SeqCst) {
+                        1 => q.notify(),
+                        // SAFETY: this node owns the handle until cts_stop.
+                        2 => unsafe { (self.wake)(self.handle) },
+                        _ => {}
+                    }
                 }
             }
         }
@@ -147,6 +162,8 @@ mod tests {
 
     use super::*;
 
+    unsafe extern "C" fn wake(_: i64) {}
+
     #[test]
     fn a_full_ring_preserves_the_unsent_suffix_across_wrap_and_wakes_one_reader() {
         let (mut reader, writer) = std::io::pipe().unwrap();
@@ -158,7 +175,7 @@ mod tests {
         q.tail.store(start, SeqCst);
         q.go_parked.store(1, SeqCst);
         // SAFETY: q and both pipe ends outlive the sole producer.
-        let tx = unsafe { TxRing::from_raw(&raw mut *q) }.unwrap();
+        let tx = unsafe { TxRing::from_raw(&raw mut *q, 1, wake) }.unwrap();
         let frames = (0..(2 * RX_SLOTS + 1))
             .map(|i| vec![i as u8; 61_440])
             .collect::<Vec<_>>();

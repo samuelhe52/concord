@@ -41,7 +41,7 @@ impl Node {
             match lib.start {
                 Start::Direct(start) => start(src, config.len(), callbacks, dst, &raw mut why_len),
                 #[cfg(target_vendor = "apple")]
-                Start::Shared(start) => start(
+                Start::Shared(start, _) => start(
                     src,
                     config.len(),
                     callbacks,
@@ -76,8 +76,11 @@ impl Node {
             handle,
             rx_ring,
             #[cfg(target_vendor = "apple")]
-            // SAFETY: cts_start_tx_v1 lends the node the only producer until cts_stop.
-            tx_ring: unsafe { tx_ring::TxRing::from_raw(tx) },
+            tx_ring: match lib.start {
+                // SAFETY: cts_start_tx_v1 lends the node the only producer until cts_stop.
+                Start::Shared(_, wake) => unsafe { tx_ring::TxRing::from_raw(tx, handle, wake) },
+                Start::Direct(_) => None,
+            },
             callbacks,
             shared,
         })

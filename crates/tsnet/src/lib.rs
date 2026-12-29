@@ -110,7 +110,7 @@ type ReadyFn = unsafe extern "C" fn(i64, i32);
 enum Start {
     Direct(StartFn),
     #[cfg(target_vendor = "apple")]
-    Shared(tx_ring::StartTxFn),
+    Shared(tx_ring::StartTxFn, tx_ring::WakeFn),
 }
 
 /// The loaded library. A Go runtime cannot be unloaded, so it stays for the life of the process
@@ -270,11 +270,12 @@ impl Library {
         Ok(unsafe {
             let start = Start::Direct(std::mem::transmute::<*const c_void, StartFn>(start_ptr));
             #[cfg(target_vendor = "apple")]
-            let start = match get_ptr("cts_start_tx_v1") {
-                Ok(ptr) => Start::Shared(std::mem::transmute::<*const c_void, tx_ring::StartTxFn>(
-                    ptr,
-                )),
-                Err(_) => start,
+            let start = match (get_ptr("cts_start_tx_v1"), get_ptr("cts_wake_tx_v1")) {
+                (Ok(create), Ok(wake)) => Start::Shared(
+                    std::mem::transmute::<*const c_void, tx_ring::StartTxFn>(create),
+                    std::mem::transmute::<*const c_void, tx_ring::WakeFn>(wake),
+                ),
+                _ => start,
             };
             Bound {
                 runtime_bytes: get_ptr("cts_runtime_bytes")

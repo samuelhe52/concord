@@ -12,6 +12,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/sagernet/wireguard-go/tun"
@@ -34,6 +35,18 @@ func cts_start_tx_v1(config *C.char, length C.size_t, cb *C.cts_callbacks, why *
 	})
 }
 
+//export cts_wake_tx_v1
+func cts_wake_tx_v1(h C.int64_t) {
+	if n := lookup(h); n != nil {
+		if tx, ok := n.server.Tun.(*sharedTun); ok {
+			select {
+			case tx.kick <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
 type sharedTun struct {
 	*packetTun
 	reader, writer *os.File
@@ -41,6 +54,8 @@ type sharedTun struct {
 	readMu         sync.Mutex
 	queue          *C.cts_tx_ring
 	next           int
+	kick           chan struct{}
+	last, since    time.Time
 }
 
 func newSharedTun(t *packetTun) (*sharedTun, error) {
@@ -55,26 +70,49 @@ func newSharedTun(t *packetTun) (*sharedTun, error) {
 		return nil, errors.New("allocating TX ring failed")
 	}
 	q.wake = C.int32_t(w.Fd())
-	return &sharedTun{packetTun: t, reader: r, writer: w, queue: q}, nil
+	return &sharedTun{packetTun: t, reader: r, writer: w, queue: q, kick: make(chan struct{}, 1)}, nil
 }
 
 func txAtomic(v *C.uint32_t) *atomic.Uint32 {
 	return (*atomic.Uint32)(unsafe.Pointer(v))
 }
 
+// Only enter Go from the producer when batches have kept arriving throughout
+// a full sysmon sleep (Go 1.27.3 runtime/proc.go:6554). A gap returns the next wait to the pipe without a timer.
+func (t *sharedTun) parkingMode(now time.Time) uint32 {
+	const sleep = 10 * time.Millisecond
+	if now.Sub(t.last) >= sleep {
+		t.since = now
+	}
+	t.last = now
+	if now.Sub(t.since) >= sleep {
+		return 2
+	}
+	return 1
+}
+
 func (t *sharedTun) awaitBatch(head uint32) error {
 	q := t.queue
+	mode := t.parkingMode(time.Now())
 	tail, parked := txAtomic(&q.tail), txAtomic(&q.go_parked)
 	// A delayed producer can claim the next Read's token after its own batch drained.
 	for head == tail.Load() {
-		parked.Store(1)
-		// If the writer consumed the token, drain its byte even when we see the batch now.
-		if head != tail.Load() && parked.Swap(0) == 1 {
+		parked.Store(mode)
+		// If the writer consumed the token, drain its notification even if the batch is visible.
+		if head != tail.Load() && parked.Swap(0) == mode {
 			break
 		}
-		var b [1]byte
-		if _, err := t.reader.Read(b[:]); err != nil {
-			return err
+		if mode == 2 {
+			select {
+			case <-t.kick:
+			case <-t.closed:
+				return os.ErrClosed
+			}
+		} else {
+			var b [1]byte
+			if _, err := t.reader.Read(b[:]); err != nil {
+				return err
+			}
 		}
 		if t.isClosed() {
 			return os.ErrClosed

@@ -14,7 +14,7 @@ typedef struct {
 
 typedef struct {
     uint32_t head;
-    uint32_t go_parked;
+    uint32_t go_parked; /* 0 active, 1 pipe, 2 cts_wake_tx_v1 */
     uint32_t closed;
     uint32_t pad[13];
     uint32_t tail;
