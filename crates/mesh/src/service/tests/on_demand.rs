@@ -316,7 +316,7 @@ async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
             })?;
             bridge.event(Event::Netmap(
                 r#"{
-                    "state":"Running","self":{"addrs":["100.64.0.1"]},
+                    "state":"Running","self":{"id":"s","addrs":["100.64.0.1"]},
                     "peers":[{"dns_name":"new.example","addrs":["100.64.0.3"],"routes":["198.51.100.0/24"]}]
                 }"#,
             ));
