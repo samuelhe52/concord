@@ -103,8 +103,8 @@ Size every run to the change; no review round runs the full gate.
 - No review round runs the full gate, the last one included, not even for a change to a shared base: the root
   `Cargo.toml` and `Cargo.lock`, `rust-toolchain.toml`, `vendor/`, `crates/common`, `crates/platform` and
   `crates/test-support`. Most of the workspace depends on those three crates, so `-p` names it anyway.
-- The full gate guards `main`: CI runs it on every push to `main` and on every pull request, and a failure is repaired
-  by a further change.
+- This fork runs `fork.yaml` on pull requests and the full matrix on manual dispatch. Run the affected tests
+  locally before merging. A merge into `main` does not repeat the PR checks.
 - Run a test that only runs on another platform (a `cfg(target_os = ...)` test, the Windows tests) on a machine of
   that platform; on the host, run only that platform's clippy.
 - When a Linux container or VM gets the tree as an archive made on macOS, create it with `COPYFILE_DISABLE=1 tar` and
@@ -113,12 +113,9 @@ Size every run to the change; no review round runs the full gate.
 
 ## The Full Gate
 
-`main` takes a commit only when the jobs of `.github/workflows/ci.yaml` pass; Test Scope says what a review round
-runs. Those jobs are the gate's command list: each runs with `--locked` and fails if it changed a tracked file, and
-`cargo xtask <command>` runs locally what a job runs as `cargo run --locked -p xtask -- <command>`. The weekly
-workflows beside it run what is too slow or too noisy for every change, and each can be started by hand; a
-`toolchain-drift.yaml` failure means bump `rust-toolchain.toml`, and `bench-smoke.yaml`'s numbers are not read. Run
-the clippy of every platform whose code the change touches.
+Start `.github/workflows/ci.yaml` by hand for the full upstream matrix. Its jobs are the command list.
+`cargo xtask <command>` runs locally what a job runs as `cargo run --locked -p xtask -- <command>`.
+The upstream weekly jobs exclude forks. Run the clippy of every platform whose code the change touches.
 
 - `cargo test --workspace` also runs xtask's source checks: `stream_policy` holds every `Stream` wrapper to its
   declared capability policy (`rules.md`, Layering And Ownership); `vendor_patches` holds `vendor/` to the files

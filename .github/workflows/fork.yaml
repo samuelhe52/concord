@@ -1,0 +1,35 @@
+name: Fork checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check Rust formatting and manifests
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$version" --profile minimal --component rustfmt --no-self-update
+          cargo +"$version" fmt --all --check
+          for manifest in Cargo.toml fuzz/Cargo.toml; do
+            cargo +"$version" metadata --locked --manifest-path "$manifest" --filter-platform x86_64-unknown-linux-gnu --format-version 1 >/dev/null
+          done
+      - uses: ./.github/actions/go
+      - name: Check the Tailscale bridge
+        working-directory: crates/tsnet/go
+        run: |
+          files=$(gofmt -l .)
+          if [[ -n "$files" ]]; then echo "$files"; exit 1; fi
+          tags=$(tr '\n' ' ' < omit-tags.txt)
+          go vet -mod=readonly -tags "$tags" .
+          go test -mod=readonly -tags "ctstest $tags" .
