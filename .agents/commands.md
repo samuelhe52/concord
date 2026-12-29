@@ -14,7 +14,12 @@ need (size, speed, a bench). A host takes a release build, Android's `libconcord
 
 ### The Tailscale Library
 
-`crates/tsnet/build.rs` builds `crates/tsnet/go` into its `OUT_DIR` whenever cargo runs it, for `check` and `clippy`
+On iOS the embedding app builds tsnet. FlClash's `tool/build_ios_core.sh` wraps the Go c-archive in
+`ConcordTsnet.framework` and exports the `cts_*` symbols. The extension points `CONCORD_TSNET_LIB` there.
+The Apple loader uses shared TX when both `cts_start_tx_v1` and `cts_wake_tx_v1` are present.
+With the original ABI 13 library it uses `cts_send`.
+
+On supported standalone targets, `crates/tsnet/build.rs` builds `crates/tsnet/go` into its `OUT_DIR` whenever cargo runs it, for `check` and `clippy`
 too. It takes the Go release go.mod's `toolchain` line names (`GO`, else `go` on PATH) and a C compiler for cgo:
 clang on macOS, MinGW on Windows (`gcc`, or `aarch64-w64-mingw32-clang` on Arm), `CC_<target>` (one program, by path
 or on PATH, with no arguments) or the host's `cc` elsewhere. On macOS the compiler is always `clang`, whatever
