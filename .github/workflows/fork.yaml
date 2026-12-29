@@ -21,7 +21,7 @@ jobs:
           version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
           rustup toolchain install "$version" --profile minimal --component rustfmt --no-self-update
           cargo +"$version" fmt --all --check
-          cargo +"$version" metadata --locked --no-deps --format-version 1 >/dev/null
+          cargo +"$version" metadata --locked --filter-platform x86_64-unknown-linux-gnu --format-version 1 >/dev/null
       - uses: ./.github/actions/go
       - name: Check the Tailscale bridge
         working-directory: crates/tsnet/go
