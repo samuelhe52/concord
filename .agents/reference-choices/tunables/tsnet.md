@@ -14,5 +14,7 @@ The shared reader in `crates/tsnet/go/tx_shared.go` uses a 10 ms interval (basis
 Go 1.27.3 caps the runtime monitor's backoff at 10 ms in `src/runtime/proc.go:6554`.
 A foreign thread entering Go can interrupt that sleep. Use the pipe until packets arrive with no gap
 as long as one full sleep, for at least that long. Under sustained traffic the reader can trade the pipe
-round trip for a direct wake. One such gap restores the pipe on the next wait. A single pending wake
+round trip for a direct wake. A wait already armed keeps its wake mechanism until a packet
+arrives. This permits one direct call after a burst ends and avoids scheduling a timer on the hot path
+or waking the idle reader just to change modes. The next wait after the gap uses the pipe. A single pending wake
 fits in the channel because there is only one parked reader and it consumes its wake before parking again.

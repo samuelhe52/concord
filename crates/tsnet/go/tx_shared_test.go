@@ -60,11 +60,15 @@ func TestSharedTunDrainsBeforeWakingWriterAndIgnoresALateWake(t *testing.T) {
 	}
 	waitPark()
 	// The first publisher was delayed between advancing tail and checking go_parked.
-	if txAtomic(&q.go_parked).Swap(0) != 1 {
+	switch txAtomic(&q.go_parked).Swap(0) {
+	case 1:
+		if _, err := tx.writer.Write([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+	case 2:
+		tx.kick <- struct{}{}
+	default:
 		t.Fatal("reader left its wait early")
-	}
-	if _, err := tx.writer.Write([]byte{1}); err != nil {
-		t.Fatal(err)
 	}
 	waitPark()
 	tx.Close()
