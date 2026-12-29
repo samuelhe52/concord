@@ -500,8 +500,11 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   subnet routes from the last running map. These guard traffic until a fresh map confirms ownership. They cannot
   supply answers or open a connection alone. While ownership is pending, including after a failed wake,
   `pendingRoutes` lists subnets the host should continue to route into the tunnel, subject to local link exclusions.
-  Addresses and routes first added while asleep are discovered only after a wake.
-  A first join, missing or older state, changed hostname, control URL or `accept-routes`, an ephemeral node, an
+  Keep these routes alongside live peer routes until the stack is ready and `pendingRoutes` clears. Local link
+  changes update the guarded subnets too. A new address inside Tailscale's dedicated `fd7a:115c:a1e0::/48` range
+  wakes the node for validation. Shared carrier IPv4 space stays available to the device. New peer IPv4 addresses
+  and new subnet routes outside the saved claims are discovered only after a wake.
+  A first join, missing or empty tsnet state, older cache, changed hostname, control URL or `accept-routes`, an ephemeral node, an
   `auth-key`, an exit node or inbound ports start tsnet immediately. Adding inbound ports also wakes a waiting node.
   MagicDNS names, split-DNS suffixes, tailnet IPs and accepted subnet routes (excluding routes that overlap the
   device's own local interface subnets; `accept-routes` defaults to `false`) are claimed ahead of routing mode

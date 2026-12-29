@@ -89,7 +89,7 @@ impl Resume {
             return None;
         }
         let snapshot = self.snapshot(links);
-        (!snapshot.claims.is_empty()).then_some(Restored {
+        Some(Restored {
             saved: self,
             snapshot,
         })
@@ -122,7 +122,7 @@ impl Resume {
             ..Digest::default()
         };
         Arc::new(Snapshot {
-            claims: Claims::from_records(&records, links),
+            claims: Claims::guarded(&records, links),
             ..Snapshot::default()
         })
     }

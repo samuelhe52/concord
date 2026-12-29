@@ -356,3 +356,27 @@ async fn a_routing_cache_without_a_saved_login_starts_the_login_flow() {
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     finish(&mesh, tracked).await;
 }
+
+#[tokio::test]
+async fn an_unseen_tailnet_ipv6_address_wakes_for_validation_without_claiming_cgnat() {
+    let tracked = Tracked::new();
+    let starts = Arc::default();
+    let mesh = mesh(&tracked, &starts, MAP);
+    let (claims, outbound) = active(&mesh).await;
+    let unseen = "fd7a:115c:a1e0:1::7".parse().unwrap();
+    assert!(claims.addr(unseen).is_some());
+    assert!(claims.addr("100.64.0.9".parse().unwrap()).is_none());
+    assert!(claims.addr("fd7a:115c:a1e1::1".parse().unwrap()).is_none());
+    let env = test_env();
+    let cx = DialCx::new(&env, Initiator::Direct, None);
+    let dst = Address::new("fd7a:115c:a1e0:1::7", 53);
+    assert!(
+        tokio::time::timeout(WAIT, outbound.associate(&cx, &dst))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(claims.addr(unseen).is_none());
+    finish(&mesh, tracked).await;
+}
