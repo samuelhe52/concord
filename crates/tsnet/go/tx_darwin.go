@@ -65,17 +65,22 @@ func txAtomic(v *C.uint32_t) *atomic.Uint32 {
 func (t *sharedTun) awaitBatch(head uint32) error {
 	q := t.queue
 	tail, parked := txAtomic(&q.tail), txAtomic(&q.go_parked)
-	if head != tail.Load() {
-		return nil
+	// A delayed producer can claim the next Read's token after its own batch drained.
+	for head == tail.Load() {
+		parked.Store(1)
+		// If the writer consumed the token, drain its byte even when we see the batch now.
+		if head != tail.Load() && parked.Swap(0) == 1 {
+			break
+		}
+		var b [1]byte
+		if _, err := t.reader.Read(b[:]); err != nil {
+			return err
+		}
+		if t.isClosed() {
+			return os.ErrClosed
+		}
 	}
-	parked.Store(1)
-	// If the writer consumed the token, drain its byte even when we see the batch now.
-	if head != tail.Load() && parked.Swap(0) == 1 {
-		return nil
-	}
-	var b [1]byte
-	_, err := t.reader.Read(b[:])
-	return err
+	return nil
 }
 
 func (t *sharedTun) Read(slab []byte, packets []tun.ReadPacket) (int, error) {

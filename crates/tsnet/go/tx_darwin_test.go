@@ -13,7 +13,7 @@ import (
 	"github.com/sagernet/wireguard-go/tun"
 )
 
-func TestSharedTunReleasesOnlyAFullyDrainedBatchAndCloseUnparksRead(t *testing.T) {
+func TestSharedTunDrainsBeforeWakingWriterAndIgnoresALateWake(t *testing.T) {
 	wakes := 0
 	pt := newTun(func() { wakes++ })
 	defer pt.free()
@@ -45,13 +45,28 @@ func TestSharedTunReleasesOnlyAFullyDrainedBatchAndCloseUnparksRead(t *testing.T
 		_, err := tx.Read(slab, entries)
 		done <- err
 	}()
-	until := time.Now().Add(time.Second)
-	for txAtomic(&q.go_parked).Load() == 0 {
-		if time.Now().After(until) {
-			t.Fatal("Read never parked")
+	waitPark := func() {
+		t.Helper()
+		until := time.After(time.Second)
+		for txAtomic(&q.go_parked).Load() == 0 {
+			select {
+			case err := <-done:
+				t.Fatalf("Read returned before the next publication or close: %v", err)
+			case <-until:
+				t.Fatal("Read never parked")
+			case <-time.After(time.Millisecond):
+			}
 		}
-		time.Sleep(time.Millisecond)
 	}
+	waitPark()
+	// The first publisher was delayed between advancing tail and checking go_parked.
+	if txAtomic(&q.go_parked).Swap(0) != 1 {
+		t.Fatal("reader left its wait early")
+	}
+	if _, err := tx.writer.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	waitPark()
 	tx.Close()
 	select {
 	case err := <-done:
