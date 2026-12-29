@@ -1196,7 +1196,7 @@ mod tests {
     }
 
     impl StateFile for MemStateFile {
-        fn has_saved_login(&self, node_id: &str, _control_url: &str) -> bool {
+        fn has_saved_login(&self, node_id: &str) -> bool {
             node_id == "s"
         }
         fn read(&self) -> io::Result<Option<Vec<u8>>> {

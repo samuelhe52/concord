@@ -504,9 +504,7 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   changes update the guarded subnets too. A new address inside Tailscale's dedicated `fd7a:115c:a1e0::/48` range
   wakes the node for validation. Shared carrier IPv4 space stays available to the device. New peer IPv4 addresses
   and new subnet routes outside the saved claims are discovered only after a wake.
-  The selected login must match the saved node ID and control server. A restore mixing servers can otherwise
-  reuse another network's map because node IDs are scoped to the server.
-  A first join, missing or unusable tsnet state, older cache, changed hostname, control URL or `accept-routes`, an ephemeral node, an
+  A first join, missing or empty tsnet state, older cache, changed hostname, control URL or `accept-routes`, an ephemeral node, an
   `auth-key`, an exit node or inbound ports start tsnet immediately. Adding inbound ports also wakes a waiting node.
   MagicDNS names, split-DNS suffixes, tailnet IPs and accepted subnet routes (excluding routes that overlap the
   device's own local interface subnets; `accept-routes` defaults to `false`) are claimed ahead of routing mode

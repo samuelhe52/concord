@@ -16,11 +16,6 @@ pub(crate) struct Network {
     accept_routes: bool,
 }
 
-pub(crate) fn default_control_url() -> String {
-    let url = std::env::var("TS_CONTROL_URL").unwrap_or_default();
-    concord_common::mesh::control_server(&url).to_owned()
-}
-
 impl Network {
     pub(crate) fn for_resume(config: &TailscaleMesh) -> Option<Self> {
         if config.ephemeral || !config.auth_key.is_empty() || !config.exit_node.is_empty() {
@@ -28,7 +23,7 @@ impl Network {
         }
         Some(Self {
             hostname: config.hostname.clone(),
-            control_url: concord_common::mesh::control_server(&config.control_url).to_owned(),
+            control_url: config.control_url.clone(),
             accept_routes: config.accept_routes,
         })
     }
@@ -49,10 +44,6 @@ pub(crate) struct Resume {
 }
 
 impl Resume {
-    pub(crate) fn control_url(&self) -> &str {
-        &self.network.control_url
-    }
-
     pub(crate) fn capture(network: &Network, digest: &Digest) -> Self {
         let dns = &digest.dns;
         let hosts = digest

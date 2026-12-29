@@ -273,7 +273,7 @@ impl SuffixStore {
         };
         self.file
             .as_ref()?
-            .has_saved_login(&saved.node_id, saved.control_url())
+            .has_saved_login(&saved.node_id)
             .then_some(saved)
     }
 
