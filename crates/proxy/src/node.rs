@@ -135,11 +135,14 @@ impl Egress {
         opts
     }
 
-    /// A server name goes to `proxy-server-nameserver`, so the dial is tagged as a proxy dial.
+    /// Keep a mesh claim through the dial so its withdrawal cannot send the name to profile DNS.
     pub(crate) async fn dial(&self, cx: &DialCx<'_>, server: &Address) -> io::Result<BoxStream> {
         if let Some(via) = self.via_to(cx, server) {
-            let inner = cx.enter(&self.name)?;
+            let mut inner = cx.enter(&self.name)?;
             inner.admits(via)?;
+            if !self.is_via() {
+                inner = inner.with_mesh_name(server.domain());
+            }
             return cx.env.nodes.dial_via(via, &inner, server).await;
         }
         let proxy_cx = DialCx::new(cx.env, Initiator::Proxy, cx.deadline);
@@ -478,6 +481,8 @@ mod tests {
         let plain = Egress::new("n", &CommonOpts::default());
         assert!(plain.carrier(&cx, outside).await.unwrap().is_none());
         assert!(plain.carrier(&cx, peer).await.is_err());
+        let saved = concord_common::Address::new("saved.example", 443);
+        assert!(plain.dial(&cx, &saved).await.is_err());
         assert!(!plain.is_carried(&cx, outside) && plain.is_carried(&cx, peer));
 
         let common = CommonOpts {
@@ -487,12 +492,15 @@ mod tests {
         let hopped = Egress::new("n", &common);
         assert!(hopped.carrier(&cx, outside).await.is_err());
         assert!(hopped.carrier(&cx, peer).await.is_err());
+        assert!(hopped.dial(&cx, &saved).await.is_err());
         assert_eq!(
             *lock(&nodes.dialed),
             [
                 "TAILSCALE udp 100.64.0.2:443",
+                "TAILSCALE saved.example",
                 "hop udp 192.0.2.1:443",
-                "hop udp 100.64.0.2:443"
+                "hop udp 100.64.0.2:443",
+                "hop"
             ]
         );
     }
