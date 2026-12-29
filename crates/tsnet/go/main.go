@@ -7,7 +7,6 @@ package main
 import "C"
 
 import (
-	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -43,7 +42,7 @@ type nodeConfig struct {
 	Hostname               string `json:"hostname"`
 	AuthKey                string `json:"auth_key"`
 	ControlURL             string `json:"control_url"`
-	ResumeControlURL       string `json:"resume_control_url"`
+	ControlURLOmitted      bool   `json:"control_url_omitted"`
 	StateDir               string `json:"state_dir"`
 	Ephemeral              bool   `json:"ephemeral"`
 	StateInMemory          bool   `json:"state_in_memory"`
@@ -561,6 +560,10 @@ func startWithTun(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.c
 	g := newGate()
 	n := &node{cb: cb, gate: g, cfg: cfg, ctx: ctx, cancel: cancel,
 		startDone: make(chan struct{}), digestDue: make(chan struct{}, 1)}
+	// The iOS login guard matches the original profile, even when tsnet receives a resolved URL.
+	if cfg.ControlURLOmitted {
+		n.cfg.ControlURL = ""
+	}
 	n.tun = newPacketTun(cb, g, func(msg string) {
 		n.emit(C.CTS_EVENT_LOG, msg)
 	})
@@ -580,7 +583,7 @@ func startWithTun(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.c
 		Dir:              cfg.StateDir,
 		Hostname:         resolveHostname(cfg.Hostname),
 		AuthKey:          cfg.AuthKey,
-		ControlURL:       cmp.Or(cfg.ResumeControlURL, cfg.ControlURL),
+		ControlURL:       cfg.ControlURL,
 		Ephemeral:        cfg.Ephemeral,
 		Tun:              n.tun,
 		Router:           router.NewFake(logger.Discard),

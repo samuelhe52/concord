@@ -12,8 +12,13 @@ use crate::tailnet::Snapshot;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Network {
     hostname: String,
-    pub(crate) control_url: String,
+    control_url: String,
     accept_routes: bool,
+}
+
+pub(crate) fn default_control_url() -> String {
+    let url = std::env::var("TS_CONTROL_URL").unwrap_or_default();
+    concord_common::mesh::control_server(&url).to_owned()
 }
 
 impl Network {
@@ -21,16 +26,9 @@ impl Network {
         if config.ephemeral || !config.auth_key.is_empty() || !config.exit_node.is_empty() {
             return None;
         }
-        let override_url;
-        let server = if config.control_url.is_empty() {
-            override_url = std::env::var("TS_CONTROL_URL").unwrap_or_default();
-            &override_url
-        } else {
-            &config.control_url
-        };
         Some(Self {
             hostname: config.hostname.clone(),
-            control_url: concord_common::mesh::control_server(server).to_owned(),
+            control_url: concord_common::mesh::control_server(&config.control_url).to_owned(),
             accept_routes: config.accept_routes,
         })
     }

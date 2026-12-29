@@ -26,6 +26,7 @@ use crate::remembered::DirTable;
 use crate::remembered::StateFile;
 #[cfg(any(test, feature = "test-support"))]
 use crate::remembered::{SharedWriteResultHook, WriteResultHook};
+use crate::resume::Network;
 pub(crate) use crate::service_start::wait_on;
 pub use crate::service_start::{
     Committed, ReconcileGoal, ReconcileOutcome, Staged, StagedToken, TailscaleSpec,
@@ -265,8 +266,8 @@ impl Mesh {
         let guard = spec.slot().resume_guard()?;
         let store = spec.slot().suffix_store();
         let saved = store.resume()?;
-        let network = spec.identity().resume.as_ref()?;
-        saved.restore(network, &self.platform.local_prefixes(), guard)
+        let network = Network::for_resume(spec.mesh_config())?;
+        saved.restore(&network, &self.platform.local_prefixes(), guard)
     }
 
     pub fn refresh_pending_routes(&self) {
