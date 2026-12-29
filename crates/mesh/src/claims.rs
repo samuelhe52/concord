@@ -104,6 +104,10 @@ impl Claims {
         if !digest.running() {
             return Claims::default();
         }
+        Self::from_records(digest, links)
+    }
+
+    pub(crate) fn from_records(digest: &Digest, links: &[(IpAddr, u8)]) -> Claims {
         let dns = &digest.dns;
         let names = |list: &[String]| -> Vec<String> {
             let mut names: Vec<String> = list.iter().map(|name| canonical(name)).collect();
@@ -236,6 +240,10 @@ impl Claims {
     fn route_of(&self, ip: IpAddr) -> Option<Arc<str>> {
         let route = self.routes.iter().find(|route| route.holds(ip))?;
         Some(route.label.clone())
+    }
+
+    pub(crate) fn routes(&self) -> impl Iterator<Item = String> {
+        self.routes.iter().map(|route| route.label.to_string())
     }
 
     pub fn has_subnets(&self) -> bool {

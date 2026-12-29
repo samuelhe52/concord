@@ -1,5 +1,5 @@
-//! The networks a device joins. A network is not a proxy: its names and addresses are its own
-//! before any mode or rule is asked, and it runs for as long as the core does.
+//! The networks a device joins own their names and addresses before any mode or rule is
+//! asked, including while a previously joined node waits for traffic on iOS.
 
 mod attempt;
 mod claims;
@@ -14,6 +14,7 @@ mod launch;
 mod outbound;
 mod receipts;
 mod remembered;
+mod resume;
 mod service;
 mod service_start;
 mod slot;

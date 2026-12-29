@@ -210,6 +210,7 @@ mod control {
     pub enum MeshState {
         #[default]
         Starting,
+        OnDemand,
         /// The user has to log in; `MeshStatus::login` says where that stands.
         NeedsLogin,
         /// Logged in, and waiting for the network's admin to let the device in.
@@ -259,6 +260,7 @@ mod control {
         pub own: Option<MeshPeer>,
         pub exit_node: String,
         pub peers: Vec<MeshPeer>,
+        pub pending_routes: Vec<String>,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,6 +284,10 @@ mod control {
 
         /// Bumps whenever `status` may have changed (excluding live traffic counters).
         fn changes(&self) -> watch::Receiver<u64>;
+
+        fn wake(&self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::NotConnected))
+        }
 
         async fn set_exit_node(&self, exit_node: &str) -> io::Result<()>;
 

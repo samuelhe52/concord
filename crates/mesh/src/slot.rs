@@ -434,7 +434,7 @@ impl SlotState {
                 }
         );
         let authority = self.phase.authority();
-        let authority = if reset_tailnet {
+        let mut authority = if reset_tailnet {
             let frozen = self.freeze();
             let origin = match authority {
                 Authority::Guarded { origin, .. } => origin,
@@ -448,11 +448,34 @@ impl SlotState {
         if reset_tailnet {
             self.tailnet = self.tailnet.reset_preserving_suffixes();
         }
+        let mut demand = None;
+        if !self.inbound.required()
+            && !self.phase.is_unhealthy()
+            && !matches!(
+                authority,
+                Authority::Guarded {
+                    origin: GuardOrigin::Handover,
+                    ..
+                }
+            )
+            && let Some(snapshot) = self.tailnet.resume()
+        {
+            let frozen = Arc::new(FrozenClaims {
+                layers: vec![snapshot],
+                names: Vec::new(),
+            });
+            authority = Authority::Guarded {
+                frozen,
+                origin: GuardOrigin::Restart,
+            };
+            demand = Some(Arc::new(Notify::new()));
+        }
         let mut attempt = req.attempt;
         attempt.generation = self.generation;
         self.phase = SlotPhase::Active {
             authority,
             attempt,
+            demand,
             launch: None,
             gen_env: req.gen_env,
             tunnel_ver: 0,
@@ -477,6 +500,7 @@ impl SlotState {
             SlotPhase::Active {
                 authority,
                 attempt,
+                demand: None,
                 launch: None,
                 gen_env,
                 tunnel_ver,
@@ -486,6 +510,7 @@ impl SlotState {
                 self.phase = SlotPhase::Active {
                     authority,
                     attempt,
+                    demand: None,
                     launch: Some(launch),
                     gen_env,
                     tunnel_ver,
@@ -663,6 +688,16 @@ impl SlotState {
                 StepOutcome::plain(ApplyResult::Applied, effect)
             }
             SlotEvent::Start(req) => self.apply_start(req),
+            SlotEvent::Wake { generation } => {
+                if self.generation == generation
+                    && let SlotPhase::Active { demand, .. } = &mut self.phase
+                    && demand.take().is_some()
+                {
+                    StepOutcome::plain(ApplyResult::Applied, SlotEffect::Republish)
+                } else {
+                    StepOutcome::rejected()
+                }
+            }
             SlotEvent::RegisterLaunch {
                 id,
                 generation,

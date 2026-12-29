@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::claims::{Claims, LeftOut};
 use crate::digest::Digest;
 use crate::remembered::{SuffixStore, SuffixWrite};
+use crate::resume::{Network, Resume};
 
 #[derive(Debug, Default)]
 pub struct Snapshot {
@@ -18,6 +19,7 @@ pub struct Snapshot {
 pub(crate) struct Tailnet {
     snapshot: Arc<Snapshot>,
     store: Arc<SuffixStore>,
+    network: Option<Network>,
     /// The routes last left out, each reported once for as long as it stays so.
     warned: Vec<String>,
 }
@@ -32,6 +34,7 @@ impl Tailnet {
         Tailnet {
             snapshot: Arc::default(),
             store,
+            network: None,
             warned: Vec::new(),
         }
     }
@@ -40,7 +43,17 @@ impl Tailnet {
     /// exact same `SuffixStore` write owner (preserving monotonic seq and in-flight/committed disk
     /// state with zero disk I/O).
     pub(crate) fn reset_preserving_suffixes(&self) -> Tailnet {
-        Self::from_store(self.store.clone())
+        Self::from_store(self.store.clone()).with_network(self.network.clone())
+    }
+
+    pub(crate) fn with_network(mut self, network: Option<Network>) -> Self {
+        self.network = network;
+        self
+    }
+
+    pub(crate) fn resume(&self) -> Option<Arc<Snapshot>> {
+        let network = self.network.as_ref()?;
+        self.store.resume()?.restore(network)
     }
 
     pub(crate) fn store(&self) -> Arc<SuffixStore> {
@@ -67,7 +80,11 @@ impl Tailnet {
             );
         }
         let persist = if digest.running() {
-            self.store.plan_write(claims.suffixes())
+            let resume = self
+                .network
+                .as_ref()
+                .map(|network| Resume::capture(network, &digest));
+            self.store.plan_save(claims.suffixes(), resume)
         } else if !digest.starting() {
             self.store.plan_write(&[])
         } else {

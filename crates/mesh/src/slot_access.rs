@@ -372,6 +372,17 @@ impl TailnetSlot {
         phase.is_active() || phase.is_closing()
     }
 
+    pub(crate) fn wake(&self) -> io::Result<()> {
+        let state = self.lock_state();
+        let SlotPhase::Active { demand, .. } = &state.phase else {
+            return Err(io::Error::from(io::ErrorKind::NotConnected));
+        };
+        if let Some(wake) = demand {
+            wake.notify_one();
+        }
+        Ok(())
+    }
+
     pub(crate) fn is_sealed_terminal(&self) -> bool {
         self.lock_state().phase.is_sealed_terminal()
     }
@@ -531,6 +542,7 @@ impl TailnetSlot {
     ) -> io::Result<()> {
         let mut rx = self.0.events.subscribe();
         while self.0.view.load().rev == seen_rev {
+            self.request_start();
             match tokio::time::timeout_at(deadline, rx.changed()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return Err(io::Error::from(io::ErrorKind::BrokenPipe)),
@@ -595,11 +607,18 @@ impl TailnetSlot {
         let _ = self.apply(SlotEvent::RefreshLinks { links: &links });
     }
 
+    fn request_start(&self) {
+        if let ViewStatus::OnDemand(wake) = &self.0.view.load().status {
+            wake.notify_one();
+        }
+    }
+
     pub(crate) async fn settled(&self) {
         let mut rx = self.0.events.subscribe();
         #[cfg(any(test, feature = "test-support"))]
         let mut counted = false;
         while self.0.view.load().is_waiting() {
+            self.request_start();
             #[cfg(any(test, feature = "test-support"))]
             if !counted {
                 counted = true;
@@ -656,6 +675,12 @@ impl TailnetSlot {
             return Err(TunnelGenErr::Io(err));
         }
         match &state.phase {
+            SlotPhase::Active {
+                demand: Some(wake), ..
+            } => {
+                wake.notify_one();
+                Ok(Stack::Starting(None))
+            }
             SlotPhase::Active { launch, tunnel, .. } => match tunnel {
                 TunnelState::Ready(t) if t.usable() => Ok(Stack::Ready(t.clone())),
                 TunnelState::NeedsLogin(MeshLogin::Ready(url)) => {

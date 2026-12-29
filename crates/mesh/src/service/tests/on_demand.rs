@@ -1,0 +1,254 @@
+use super::*;
+use crate::remembered::SuffixStore;
+use crate::resume::Network;
+use crate::testing::{AdmissionProbe, Tracked};
+use concord_common::mesh::{NameClaimOutcome, resolve_name_claim};
+
+const MAP: &str = r#"{
+    "state":"Running",
+    "self":{"id":"s","addrs":["100.64.0.1"]},
+    "peers":[{"dns_name":"phone.home.example","addrs":["100.64.0.2","fd7a:115c:a1e0::2"],
+              "routes":["192.0.2.0/24"]}],
+    "dns":{"search":["home.example"],"local":["home.example"],"forward":["corp.example"]}
+}"#;
+const WAIT: Duration = Duration::from_secs(3);
+
+fn config() -> TailscaleMesh {
+    TailscaleMesh {
+        hostname: "phone".into(),
+        accept_routes: true,
+        ..Default::default()
+    }
+}
+
+fn joined(digest: &str) -> Arc<MemStateFile> {
+    let file = Arc::new(MemStateFile::default());
+    let mut node = Tailnet::from_store(SuffixStore::open_for_test(file.clone()))
+        .with_network(Network::for_resume(&config()));
+    assert!(node.plan_update(digest, &[]).unwrap().unwrap().commit());
+    file
+}
+
+fn mesh(tracked: &Tracked, starts: &Arc<AtomicUsize>, digest: &'static str) -> Arc<Mesh> {
+    let starts = starts.clone();
+    let starter: NodeStarter = Arc::new(move |start, tasks, _cancel| {
+        starts.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            let (launch, bridge) = Launch::spawn_with(start, &tasks, |_| {
+                Ok(ManagedNode::Stub {
+                    _guard: Box::new(()),
+                    sent_packets: None,
+                    dns: None,
+                })
+            })?;
+            bridge.event(Event::Addrs(r#"{"ipv4":"100.64.0.1"}"#));
+            bridge.event(Event::Netmap(digest));
+            Ok(launch)
+        })
+    });
+    let mut mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
+    Arc::get_mut(&mut mesh).unwrap().host = concord_config::Platform::Ios;
+    mesh
+}
+
+async fn active(mesh: &Arc<Mesh>) -> (Arc<dyn MeshClaims>, Arc<dyn Outbound>) {
+    let staged = mesh
+        .stage(&config(), Path::new("tailnet"), &[], Some(joined(MAP)))
+        .await
+        .unwrap();
+    let spec = staged.token.into_spec(test_env(), SockOpts::default());
+    assert_eq!(
+        mesh.reconcile(ReconcileGoal::ConfigureStopped(spec)).await,
+        ReconcileOutcome::Applied
+    );
+    assert_eq!(
+        mesh.reconcile(ReconcileGoal::StartCurrent).await,
+        ReconcileOutcome::Applied
+    );
+    let status = mesh.status().await;
+    assert_eq!(status.state, MeshState::OnDemand);
+    assert_eq!(status.pending_routes, ["192.0.2.0/24"]);
+    assert!(status.peers.is_empty());
+    (staged.claims, staged.outbound)
+}
+
+async fn finish(mesh: &Mesh, tracked: Tracked) {
+    mesh.stop().await;
+    tracked.token.cancel();
+    tracked.tracker.close();
+    tracked.tracker.wait().await;
+}
+
+#[tokio::test]
+async fn saved_names_wake_one_node_and_never_authorize_a_withdrawn_answer() {
+    let tracked = Tracked::new();
+    let starts = Arc::default();
+    let mesh = mesh(
+        &tracked,
+        &starts,
+        r#"{"state":"Running","self":{"addrs":["100.64.0.1"]}}"#,
+    );
+    let (claims, _) = active(&mesh).await;
+    let resolve = |host| resolve_name_claim(&*claims, host, WAIT);
+    assert_eq!(resolve("public.example").await, NameClaimOutcome::NotMine);
+    assert_eq!(claims.name("phone"), NameClaim::Guarded);
+    assert_eq!(claims.name("db.corp.example"), NameClaim::Guarded);
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    let (short, fqdn) = tokio::join!(resolve("phone"), resolve("phone.home.example"));
+    assert_eq!(
+        (short, fqdn),
+        (NameClaimOutcome::Withdrawn, NameClaimOutcome::Withdrawn)
+    );
+    assert!(mesh.status().await.pending_routes.is_empty());
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    finish(&mesh, tracked).await;
+}
+
+#[tokio::test]
+async fn a_failed_wake_keeps_the_old_subnets_in_the_tunnel() {
+    let tracked = Tracked::new();
+    let starter: NodeStarter =
+        Arc::new(|_, _, _| Box::pin(async { Err(io::Error::other("library missing")) }));
+    let mut mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
+    Arc::get_mut(&mut mesh).unwrap().host = concord_config::Platform::Ios;
+    let (claims, _) = active(&mesh).await;
+    mesh.wake().unwrap();
+    tokio::time::timeout(WAIT, async {
+        let mut events = mesh.watch();
+        while mesh.status().await.state != MeshState::Failed {
+            events.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
+    assert!(claims.subnet("192.0.2.7".parse().unwrap()).is_some());
+    finish(&mesh, tracked).await;
+}
+
+#[tokio::test]
+async fn first_subnet_datagram_waits_for_the_new_stack() {
+    let tracked = Tracked::new();
+    let starts = Arc::default();
+    let mesh = mesh(&tracked, &starts, MAP);
+    let (claims, outbound) = active(&mesh).await;
+    assert!(claims.addr("fd7a:115c:a1e0::2".parse().unwrap()).is_some());
+    assert!(claims.subnet("192.0.2.7".parse().unwrap()).is_some());
+    let env = test_env();
+    let cx = DialCx::new(&env, Initiator::Direct, None);
+    let dst = Address::new("192.0.2.7", 53);
+    let session = tokio::time::timeout(WAIT, outbound.associate(&cx, &dst))
+        .await
+        .unwrap()
+        .unwrap();
+    drop(session);
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    finish(&mesh, tracked).await;
+}
+
+#[tokio::test]
+async fn stopped_demand_is_discarded_and_management_can_wake_a_restart() {
+    let tracked = Tracked::new();
+    let starts = Arc::default();
+    let mesh = mesh(&tracked, &starts, MAP);
+    let _ = active(&mesh).await;
+    mesh.wake().unwrap();
+    mesh.stop().await;
+    assert!(mesh.wake().is_err());
+    mesh.reconcile(ReconcileGoal::StartCurrent).await;
+    assert_eq!(mesh.status().await.state, MeshState::OnDemand);
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    mesh.wake().unwrap();
+    mesh.wake().unwrap();
+    tokio::time::timeout(WAIT, async {
+        let mut events = mesh.watch();
+        while mesh.status().await.state != MeshState::Running {
+            events.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    finish(&mesh, tracked).await;
+}
+
+#[tokio::test]
+async fn inbound_ports_start_the_node_on_boot_and_when_enabled_later() {
+    const NO_ROUTES: &str = r#"{
+        "state":"Running","self":{"addrs":["100.64.0.1"]},"peers":[{"addrs":["100.64.0.2"]}]
+    }"#;
+    for boot in [true, false] {
+        let tracked = Tracked::new();
+        let starts = Arc::default();
+        let mesh = mesh(&tracked, &starts, NO_ROUTES);
+        let probe = Arc::new(AdmissionProbe::default());
+        let file = joined(NO_ROUTES);
+        let stage = || {
+            stage_spec(
+                &mesh,
+                config(),
+                "tailnet".into(),
+                vec![],
+                Some(file.clone()),
+            )
+        };
+        let goal = if boot {
+            ReconcileGoal::ConfigureStopped(stage().await)
+        } else {
+            mesh.reconcile(ReconcileGoal::EnsureRunning(stage().await))
+                .await;
+            assert_eq!(mesh.status().await.state, MeshState::OnDemand);
+            ReconcileGoal::EnsureRunning(stage().await)
+        };
+        mesh.prepare(goal)
+            .await
+            .unwrap()
+            .with_inbound(probe.inbound(&[53]))
+            .apply();
+        if boot {
+            mesh.reconcile(ReconcileGoal::StartCurrent).await;
+        }
+        tokio::time::timeout(WAIT, async {
+            let mut events = mesh.watch();
+            while probe.open() == 0 {
+                events.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        finish(&mesh, tracked).await;
+    }
+}
+
+#[tokio::test]
+async fn changed_authority_or_routing_preferences_need_a_fresh_map_before_use() {
+    for config in [
+        TailscaleMesh {
+            control_url: "https://new.example".into(),
+            ..config()
+        },
+        TailscaleMesh {
+            accept_routes: false,
+            ..config()
+        },
+        TailscaleMesh {
+            auth_key: "test-key".into(),
+            ..config()
+        },
+        TailscaleMesh {
+            exit_node: "gateway".into(),
+            ..config()
+        },
+    ] {
+        let tracked = Tracked::new();
+        let starts = Arc::default();
+        let mesh = mesh(&tracked, &starts, MAP);
+        let spec = stage_spec(&mesh, config, "tailnet".into(), vec![], Some(joined(MAP))).await;
+        mesh.reconcile(ReconcileGoal::EnsureRunning(spec)).await;
+        let status = mesh.status().await;
+        assert_ne!(status.state, MeshState::OnDemand);
+        assert!(status.pending_routes.is_empty());
+        finish(&mesh, tracked).await;
+    }
+}

@@ -115,6 +115,7 @@ type CurrentGuard<'a> = std::sync::MutexGuard<'a, CurrentState>;
 
 /// Production controller for the device's joined Tailscale mesh.
 pub struct Mesh {
+    host: concord_config::Platform,
     platform: Arc<dyn Platform>,
     tasks: Tasks,
     starter: NodeStarter,
@@ -188,6 +189,7 @@ impl Mesh {
             changes.clone(),
         );
         Arc::new(Mesh {
+            host: concord_config::Platform::TARGET,
             platform,
             tasks,
             starter,
@@ -624,6 +626,10 @@ impl MeshControl for Mesh {
         self.watch()
     }
 
+    fn wake(&self) -> io::Result<()> {
+        self.inner.active.load().wake()
+    }
+
     async fn set_exit_node(&self, exit_node: &str) -> io::Result<()> {
         let trimmed = exit_node.trim().to_string();
         let serial = self.inner.exit_node_mu.clone().lock_owned().await;
@@ -709,6 +715,7 @@ mod tests {
     use crate::testing::{login_ready, test_env, test_platform};
 
     mod inbound;
+    mod on_demand;
 
     fn base_config(ephemeral: bool) -> TailscaleMesh {
         TailscaleMesh {

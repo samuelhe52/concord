@@ -34,6 +34,10 @@ async fn an_unconfigured_core_reports_stopped_for_status_and_watch_and_rejects_c
     let sub = control.mesh_watch(watching()).await.unwrap();
     assert_eq!(sub.snapshot.unwrap().state, MeshState::Stopped);
 
+    let wake_err = control.mesh_wake(TAILSCALE).await.unwrap_err();
+    assert!(
+        matches!(&wake_err.data, ErrorData::Unavailable { target } if target.as_deref() == Some("mesh.tailscale"))
+    );
     let set_err = control
         .mesh_set_exit_node(MeshExitNodeParams {
             network: MeshNetwork::Tailscale,
