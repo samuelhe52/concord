@@ -1282,7 +1282,6 @@ mod tests {
         let mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
         let remembered: Arc<dyn StateFile> = Arc::new(MemStateFile {
             contents: Mutex::new(Some(br#"["corp.example"]"#.to_vec())),
-            ..Default::default()
         });
         let cfg = base_config(false);
         let state_dir = PathBuf::from("/tmp/ts-state");
