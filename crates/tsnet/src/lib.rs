@@ -20,8 +20,11 @@ use concord_common::{IpVersion, RawSocket};
 
 mod host;
 mod rx_ring;
+mod start;
 #[cfg(feature = "test-support")]
 mod test_support;
+#[cfg(target_vendor = "apple")]
+mod tx_ring;
 
 pub use host::{Conns, Event, Host, Io, LoadError, Through, Waker};
 #[cfg(any(test, feature = "test-support"))]
@@ -104,10 +107,16 @@ type StopFn = unsafe extern "C" fn(i64);
 type RuntimeBytesFn = extern "C" fn() -> i64;
 type ReadyFn = unsafe extern "C" fn(i64, i32);
 
+enum Start {
+    Direct(StartFn),
+    #[cfg(target_vendor = "apple")]
+    Shared(tx_ring::StartTxFn, tx_ring::WakeFn),
+}
+
 /// The loaded library. A Go runtime cannot be unloaded, so it stays for the life of the process
 /// once a node needed it; with no node running it holds only idle Go threads and its heap.
 pub struct Library {
-    start: StartFn,
+    start: Start,
     rx_ring_acquire: RxRingAcquireFn,
     rx_ring_release: RxRingReleaseFn,
     rx_space: RxSpaceFn,
@@ -256,14 +265,23 @@ impl Library {
         let link_ptr = get_ptr("cts_link_changed")?;
         let stop_ptr = get_ptr("cts_stop")?;
         let ready_ptr = get_ptr("cts_conn_ready")?;
-        // SAFETY: ABI version and RX ring layout matched above; each remaining symbol matches its
-        // `go/cts.h` and `go/main.go` signature.
+        // SAFETY: the remaining signatures match go/cts.h and go/main.go. The optional
+        // cts_start_tx_v1 (go/tx_shared.go) verifies the v1 ring size before starting.
         Ok(unsafe {
+            let start = Start::Direct(std::mem::transmute::<*const c_void, StartFn>(start_ptr));
+            #[cfg(target_vendor = "apple")]
+            let start = match (get_ptr("cts_start_tx_v1"), get_ptr("cts_wake_tx_v1")) {
+                (Ok(create), Ok(wake)) => Start::Shared(
+                    std::mem::transmute::<*const c_void, tx_ring::StartTxFn>(create),
+                    std::mem::transmute::<*const c_void, tx_ring::WakeFn>(wake),
+                ),
+                _ => start,
+            };
             Bound {
                 runtime_bytes: get_ptr("cts_runtime_bytes")
                     .ok()
                     .map(|ptr| std::mem::transmute::<*const c_void, RuntimeBytesFn>(ptr)),
-                start: std::mem::transmute::<*const c_void, StartFn>(start_ptr),
+                start,
                 rx_ring_acquire: std::mem::transmute::<*const c_void, RxRingAcquireFn>(acquire_ptr),
                 rx_ring_release: std::mem::transmute::<*const c_void, RxRingReleaseFn>(release_ptr),
                 rx_space: std::mem::transmute::<*const c_void, RxSpaceFn>(space_ptr),
@@ -280,7 +298,7 @@ impl Library {
 }
 
 struct Bound {
-    start: StartFn,
+    start: Start,
     rx_ring_acquire: RxRingAcquireFn,
     rx_ring_release: RxRingReleaseFn,
     rx_space: RxSpaceFn,
@@ -345,6 +363,8 @@ pub struct Node {
     lib: &'static Library,
     handle: i64,
     rx_ring: Option<RxRing>,
+    #[cfg(target_vendor = "apple")]
+    tx_ring: Option<tx_ring::TxRing>,
     callbacks: *mut Callbacks,
     shared: *const Shared,
 }
@@ -359,75 +379,6 @@ unsafe impl Send for Node {}
 pub struct StartError(String);
 
 impl Node {
-    /// Starts bringing a node up from `config` (JSON with `go/main.go`'s `nodeConfig` fields) and
-    /// returns at once; progress arrives as events.
-    pub fn start(
-        lib: &'static Library,
-        config: &str,
-        host: Arc<dyn Host>,
-    ) -> Result<Node, StartError> {
-        let shared = Box::into_raw(Box::new(Shared {
-            host,
-            ready: lib.conn_ready,
-        }));
-        let callbacks = Box::into_raw(Box::new(Callbacks {
-            user: shared.cast(),
-            readable: on_readable,
-            writable: on_writable,
-            prepare_socket: on_prepare_socket,
-            event: on_event,
-            dns_answer: on_dns_answer,
-            lookup: on_lookup,
-            verbose: on_verbose,
-            conn_open: on_conn_open,
-            conn_status: on_conn_status,
-            conn_read: on_conn_read,
-            conn_write: on_conn_write,
-            conn_close: on_conn_close,
-            control_reply: on_control_reply,
-        }));
-        let mut why = [0u8; 512];
-        let mut why_len = why.len();
-        // SAFETY: `config` is valid for the call and copied by Go, as is `why`, which Go writes
-        // at most `why_len` bytes into; `callbacks` and the `Shared` it points to live until
-        // Drop, after cts_stop guarantees no callback runs.
-        let handle = unsafe {
-            (lib.start)(
-                config.as_ptr().cast(),
-                config.len(),
-                callbacks,
-                why.as_mut_ptr().cast(),
-                &raw mut why_len,
-            )
-        };
-        if handle <= 0 {
-            // SAFETY: Go did not keep the pointers when it refused the node.
-            unsafe {
-                drop(Box::from_raw(callbacks));
-                drop(Box::from_raw(shared));
-            }
-            let why = why.get(..why_len).unwrap_or_default();
-            return Err(StartError(String::from_utf8_lossy(why).into_owned()));
-        }
-        // SAFETY: `handle` belongs to this live node; Go increments the ring's refcount once and
-        // refuses any second acquisition. If Go provides no ring, return a ringless `Node` so the
-        // caller tears it down through `Node::drop` (`close_all` before `cts_stop`) off-lock
-        // rather than calling `cts_stop` synchronously inside `start`.
-        let rx_ring =
-            std::ptr::NonNull::new(unsafe { (lib.rx_ring_acquire)(handle) }).map(|raw_ring| {
-                // SAFETY: `raw_ring` is non-null with its own refcount and matching `'static`
-                // library functions.
-                unsafe { RxRing::from_raw(raw_ring, handle, lib.rx_ring_release, lib.rx_space) }
-            });
-        Ok(Node {
-            lib,
-            handle,
-            rx_ring,
-            callbacks,
-            shared,
-        })
-    }
-
     /// Takes the node's sole SPSC RX ring consumer handle. Returns `None` if already taken so
     /// safe Rust cannot construct a second concurrent consumer.
     pub fn take_rx_ring(&mut self) -> Option<RxRing> {
@@ -435,10 +386,13 @@ impl Node {
     }
 
     /// Offers up to `BATCH` packets for the tailnet, passing a TCP GSO segment payload size per
-    /// packet (0 for a plain packet), and returns how many were taken; Go copies them before it
-    /// returns. A short count is followed by one `Host::writable`. A segment size may be given
+    /// packet (0 if plain). Wait for `Host::writable` only on zero. A segment size may be given
     /// only where the packet's TCP payload > segment: Go does not checksum a shorter one.
     pub fn send_gso<'p>(&self, packets: impl IntoIterator<Item = (&'p [u8], u16)>) -> usize {
+        #[cfg(target_vendor = "apple")]
+        if let Some(tx) = &self.tx_ring {
+            return tx.send(packets);
+        }
         let mut ptrs = [std::ptr::null::<u8>(); BATCH];
         let mut lens = [0usize; BATCH];
         let mut gso_sizes = [0u16; BATCH];

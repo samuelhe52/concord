@@ -66,6 +66,8 @@ type node struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	freeShared func()
 	// startDone closes once Start returned, with started telling whether it succeeded: tsnet's
 	// Close must not run before or during Start, nor after a Start that failed early.
 	startDone chan struct{}
@@ -541,6 +543,10 @@ func refuse(why string, out *C.char, outLen *C.size_t) C.int64_t {
 //
 //export cts_start
 func cts_start(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.char, whyLen *C.size_t) C.int64_t {
+	return startWithTun(config, length, cb, why, whyLen, nil)
+}
+
+func startWithTun(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.char, whyLen *C.size_t, prepare func(*node) error) C.int64_t {
 	var cfg nodeConfig
 	if err := json.Unmarshal(C.GoBytes(unsafe.Pointer(config), C.int(length)), &cfg); err != nil {
 		return refuse("node configuration: "+err.Error(), why, whyLen)
@@ -596,6 +602,14 @@ func cts_start(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.char
 	if cfg.StateInMemory {
 		n.server.Store = new(mem.Store)
 	}
+	if prepare != nil {
+		if err := prepare(n); err != nil {
+			cancel()
+			n.tun.Close()
+			n.tun.free()
+			return refuse(err.Error(), why, whyLen)
+		}
+	}
 	n.backend = serverBackend{n}
 	id := nextID.Add(1)
 	nodesMu.Lock()
@@ -637,13 +651,13 @@ func cts_rx_space(h C.int64_t) {
 }
 
 // cts_send queues packets from Concord's stack for the tailnet and returns how many input packets
-// it took; after a short count it calls `writable` once there is room again. `gsoSizes` may be
+// it took; after a full queue it calls `writable` once there is room again. `gsoSizes` may be
 // NULL, or hold one TCP GSO segment payload size per packet (0 for a plain packet).
 //
 //export cts_send
 func cts_send(h C.int64_t, packets *unsafe.Pointer, lens *C.size_t, gsoSizes *C.uint16_t, count C.size_t) C.size_t {
 	n := lookup(h)
-	if n == nil || count == 0 {
+	if n == nil || n.freeShared != nil || count == 0 {
 		return 0
 	}
 	var gso []C.uint16_t
@@ -802,6 +816,9 @@ func cts_stop(h C.int64_t) {
 	n.wg.Wait()
 	n.gate.close()
 	n.logins.wait()
+	if n.freeShared != nil {
+		n.freeShared()
+	}
 	n.tun.free()
 	debug.FreeOSMemory()
 }
