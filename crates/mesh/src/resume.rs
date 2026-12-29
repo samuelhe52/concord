@@ -23,7 +23,11 @@ impl Network {
         }
         Some(Self {
             hostname: config.hostname.clone(),
-            control_url: config.control_url.clone(),
+            control_url: if config.control_url.is_empty() {
+                std::env::var("TS_CONTROL_URL").unwrap_or_default()
+            } else {
+                config.control_url.clone()
+            },
             accept_routes: config.accept_routes,
         })
     }

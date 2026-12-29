@@ -60,7 +60,7 @@ fn active_profile(bytes: &[u8], node_id: &str, control_url: &str) -> Option<()> 
     struct Profile<'a> {
         key: &'a str,
         #[serde(rename = "ControlURL")]
-        server: &'a str,
+        server: String,
         #[serde(rename = "NodeID")]
         node: &'a str,
     }
@@ -70,7 +70,7 @@ fn active_profile(bytes: &[u8], node_id: &str, control_url: &str) -> Option<()> 
     struct Prefs<'a> {
         logged_out: bool,
         #[serde(rename = "ControlURL")]
-        server: &'a str,
+        server: String,
         #[serde(borrow)]
         config: Identity<'a>,
     }
@@ -91,7 +91,7 @@ fn active_profile(bytes: &[u8], node_id: &str, control_url: &str) -> Option<()> 
     let profile = known.get(current.strip_prefix("profile-")?)?;
     let server = control_server(control_url);
     if profile.key != current
-        || control_server(profile.server) != server
+        || control_server(&profile.server) != server
         || profile.node.is_empty()
         || profile.node != node_id
         || state.get("_machinekey")?.is_empty()
@@ -101,7 +101,7 @@ fn active_profile(bytes: &[u8], node_id: &str, control_url: &str) -> Option<()> 
     let prefs = decode(&current)?;
     let active: Prefs<'_> = serde_json::from_slice(&prefs).ok()?;
     (!active.logged_out
-        && control_server(active.server) == server
+        && control_server(&active.server) == server
         && active.config.node == profile.node
         && !active.config.key.is_empty())
     .then_some(())
@@ -168,24 +168,39 @@ mod tests {
         assert!(!file.has_saved_login("peer", ""));
         std::fs::write(&state, b"").unwrap();
         assert!(!file.has_saved_login("peer", ""));
-        let mut store = serde_json::json!({
-            "_machinekey": STANDARD.encode("machine"),
-            "_profiles": STANDARD.encode(br#"{"abcd":{"Key":"profile-abcd","NodeID":"peer","ControlURL":"https://login.tailscale.com"}}"#),
-            "_current-profile": STANDARD.encode("profile-abcd"),
-        });
-        std::fs::write(&state, store.to_string()).unwrap();
-        assert!(!file.has_saved_login("peer", ""));
-        for logged_out in [false, true] {
-            let prefs = serde_json::json!({
-                "LoggedOut": logged_out,
-                "ControlURL": "https://controlplane.tailscale.com",
-                "Config": {"NodeID":"peer", "PrivateNodeKey":"present"}
+        let encode =
+            |value: serde_json::Value| STANDARD.encode(value.to_string().replace('&', r"\u0026"));
+        let custom = "https://headscale.example/r&d";
+        for (profile, server, requested) in [
+            (
+                "https://login.tailscale.com",
+                "https://controlplane.tailscale.com",
+                "",
+            ),
+            (custom, custom, custom),
+        ] {
+            let mut store = serde_json::json!({
+                "_machinekey": STANDARD.encode("machine"),
+                "_current-profile": STANDARD.encode("profile-abcd"),
             });
-            store["profile-abcd"] = STANDARD.encode(prefs.to_string()).into();
+            store["_profiles"] = encode(serde_json::json!({
+                "abcd": {"Key":"profile-abcd","NodeID":"peer","ControlURL":profile}
+            }))
+            .into();
             std::fs::write(&state, store.to_string()).unwrap();
-            assert_eq!(file.has_saved_login("peer", ""), !logged_out);
-            assert!(!file.has_saved_login("other", ""));
-            assert!(!file.has_saved_login("peer", "https://headscale.example"));
+            assert!(!file.has_saved_login("peer", requested));
+            for logged_out in [false, true] {
+                store["profile-abcd"] = encode(serde_json::json!({
+                    "LoggedOut": logged_out,
+                    "ControlURL": server,
+                    "Config": {"NodeID":"peer", "PrivateNodeKey":"present"}
+                }))
+                .into();
+                std::fs::write(&state, store.to_string()).unwrap();
+                assert_eq!(file.has_saved_login("peer", requested), !logged_out);
+                assert!(!file.has_saved_login("other", requested));
+                assert!(!file.has_saved_login("peer", "https://other.example"));
+            }
         }
     }
 
