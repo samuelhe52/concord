@@ -185,7 +185,9 @@ mod claims {
         let mesh = mesh?;
         let held = match peer {
             Address::Socket(addr) => mesh.addr(addr.ip()).is_some(),
-            Address::Domain(host, _) => mesh.name(host) == NameClaim::Yes,
+            Address::Domain(host, _) => {
+                matches!(mesh.name(host), NameClaim::Yes | NameClaim::Guarded)
+            }
         };
         held.then_some(super::TAILSCALE)
     }
