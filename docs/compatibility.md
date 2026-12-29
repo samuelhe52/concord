@@ -491,6 +491,18 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
   Concord loads only when `mesh.tailscale` runs, so a profile without one never loads it; without the library, startup
   records the failure and dials through `TAILSCALE` fail and say why. Its connections run on Concord's own IP stack,
   as WireGuard's do, which answers a peer's ping of the node.
+  On iOS, a persistent node that has already joined can report `onDemand`. It waits to load tsnet until a matching
+  DNS query, TCP dial or UDP association, a flow sent to `TAILSCALE`, or a host call to `mesh.wake`. The first
+  request pays the startup cost. Further requests share that startup and the node stays up until stopped.
+  `mesh.status` and `mesh.watch` are passive. A successful wake acknowledges the request, including when the
+  node is already active. Watch for `running` or a login request before using the other controls.
+  Beside the saved login, Concord remembers DNS names and suffixes, search domains, peer and device addresses and
+  subnet routes from the last running map. These guard traffic until a fresh map confirms ownership. They cannot
+  supply answers or open a connection alone. While ownership is pending, including after a failed wake,
+  `pendingRoutes` lists subnets the host should continue to route into the tunnel, subject to local link exclusions.
+  Addresses and routes first added while asleep are discovered only after a wake.
+  A first join, missing or older state, changed hostname, control URL or `accept-routes`, an ephemeral node, an
+  `auth-key`, an exit node or inbound ports start tsnet immediately. Adding inbound ports also wakes a waiting node.
   MagicDNS names, split-DNS suffixes, tailnet IPs and accepted subnet routes (excluding routes that overlap the
   device's own local interface subnets; `accept-routes` defaults to `false`) are claimed ahead of routing mode
   (`rule`, `global`, `direct`) and rules. A connection with only a domain outside the tailnet is not resolved for the
