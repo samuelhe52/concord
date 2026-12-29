@@ -33,13 +33,7 @@ impl Mesh {
                     .map(|guard| (cur.slot().clone(), guard))
             });
         let (slot, guard) = matching.unwrap_or_else(|| {
-            let network = match self.host {
-                concord_config::Platform::Ios => {
-                    crate::resume::Network::for_resume(&identity.config)
-                }
-                _ => None,
-            };
-            let tailnet = Tailnet::from_store(make_store()).with_network(network);
+            let tailnet = Tailnet::from_store(make_store()).with_network(identity.resume.clone());
             let slot = TailnetSlot::for_mesh(
                 tailnet,
                 canonical_dir.to_path_buf(),
@@ -131,7 +125,10 @@ impl Mesh {
         remembered: Option<Arc<dyn StateFile>>,
     ) -> io::Result<Staged> {
         let canonical_dir = canonical_dir_key(state_dir);
-        let identity = NodeIdentity::new(config, &canonical_dir, custom_root_cas);
+        let mut identity = NodeIdentity::new(config, &canonical_dir, custom_root_cas);
+        if self.host == concord_config::Platform::Ios {
+            identity.resume = crate::resume::Network::for_resume(config);
+        }
         let backing = match (config.ephemeral, remembered) {
             (true, _) => SuffixBacking::Ephemeral,
             (false, Some(file)) => SuffixBacking::Persistent(file),

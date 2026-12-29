@@ -83,6 +83,7 @@ fn active_profile(bytes: &[u8], node_id: &str, control_url: &str) -> Option<()> 
     let profile = known.get(current.strip_prefix("profile-")?)?;
     let server = control_server(control_url);
     if profile.key != current
+        || profile.server.is_empty()
         || control_server(&profile.server) != server
         || profile.node.is_empty()
         || profile.node != node_id
@@ -93,6 +94,7 @@ fn active_profile(bytes: &[u8], node_id: &str, control_url: &str) -> Option<()> 
     let prefs = decode(&current)?;
     let active: Prefs<'_> = serde_json::from_slice(&prefs).ok()?;
     (!active.logged_out
+        && !active.server.is_empty()
         && control_server(&active.server) == server
         && active.config.node == profile.node
         && !active.config.key.is_empty())
@@ -170,6 +172,7 @@ mod tests {
                 "",
             ),
             (custom, custom, custom),
+            ("", "", ""),
         ] {
             let mut store = serde_json::json!({
                 "_machinekey": STANDARD.encode("machine"),
@@ -189,7 +192,10 @@ mod tests {
                 }))
                 .into();
                 std::fs::write(&state, store.to_string()).unwrap();
-                assert_eq!(file.has_saved_login("peer", requested), !logged_out);
+                assert_eq!(
+                    file.has_saved_login("peer", requested),
+                    !logged_out && !profile.is_empty()
+                );
                 assert!(!file.has_saved_login("other", requested));
                 assert!(!file.has_saved_login("peer", "https://other.example"));
             }

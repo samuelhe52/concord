@@ -299,6 +299,7 @@ pub(crate) fn node_config(spec: &TailscaleSpec) -> String {
         "hostname": ts.hostname,
         "auth_key": ts.auth_key,
         "control_url": ts.control_url,
+        "resume_control_url": spec.identity().resume.as_ref().map(|network| &network.control_url),
         "state_dir": spec.state_dir().display().to_string(),
         "ephemeral": ts.ephemeral,
         "state_in_memory": ts.ephemeral,

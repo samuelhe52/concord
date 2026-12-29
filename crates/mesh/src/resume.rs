@@ -12,7 +12,7 @@ use crate::tailnet::Snapshot;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Network {
     hostname: String,
-    control_url: String,
+    pub(crate) control_url: String,
     accept_routes: bool,
 }
 

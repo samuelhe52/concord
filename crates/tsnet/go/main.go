@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"runtime/debug"
 	"runtime/metrics"
 	"strings"
@@ -44,6 +43,7 @@ type nodeConfig struct {
 	Hostname               string `json:"hostname"`
 	AuthKey                string `json:"auth_key"`
 	ControlURL             string `json:"control_url"`
+	ResumeControlURL       string `json:"resume_control_url"`
 	StateDir               string `json:"state_dir"`
 	Ephemeral              bool   `json:"ephemeral"`
 	StateInMemory          bool   `json:"state_in_memory"`
@@ -580,7 +580,7 @@ func startWithTun(config *C.char, length C.size_t, cb *C.cts_callbacks, why *C.c
 		Dir:              cfg.StateDir,
 		Hostname:         resolveHostname(cfg.Hostname),
 		AuthKey:          cfg.AuthKey,
-		ControlURL:       cmp.Or(cfg.ControlURL, os.Getenv("TS_CONTROL_URL")),
+		ControlURL:       cmp.Or(cfg.ResumeControlURL, cfg.ControlURL),
 		Ephemeral:        cfg.Ephemeral,
 		Tun:              n.tun,
 		Router:           router.NewFake(logger.Discard),

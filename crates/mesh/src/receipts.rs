@@ -216,6 +216,7 @@ pub(crate) fn canonical_dir_key(path: &Path) -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NodeIdentity {
     pub(crate) config: TailscaleMesh,
+    pub(crate) resume: Option<crate::resume::Network>,
     pub(crate) dir: PathBuf,
     pub(crate) root_cas: Vec<Vec<u8>>,
 }
@@ -227,6 +228,7 @@ impl NodeIdentity {
                 state_dir: String::new(),
                 ..config.clone()
             },
+            resume: None,
             dir: canonical_dir.to_path_buf(),
             root_cas: root_cas.to_vec(),
         }
