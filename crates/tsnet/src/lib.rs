@@ -266,7 +266,7 @@ impl Library {
         let stop_ptr = get_ptr("cts_stop")?;
         let ready_ptr = get_ptr("cts_conn_ready")?;
         // SAFETY: the remaining signatures match go/cts.h and go/main.go. The optional
-        // cts_start_tx_v1 (go/tx_darwin.go) verifies the v1 ring size before starting.
+        // cts_start_tx_v1 (go/tx_shared.go) verifies the v1 ring size before starting.
         Ok(unsafe {
             let start = Start::Direct(std::mem::transmute::<*const c_void, StartFn>(start_ptr));
             #[cfg(target_vendor = "apple")]

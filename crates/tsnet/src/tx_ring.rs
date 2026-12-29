@@ -16,12 +16,14 @@ pub(super) type StartTxFn = unsafe extern "C" fn(
     *mut *mut RawTxRing,
 ) -> i64;
 
+const SLAB_BYTES: usize = 131_070;
+
 #[repr(C)]
 struct Batch {
     count: u32,
     lengths: [u32; BATCH],
     gso: [u16; BATCH],
-    data: [u8; 2 * u16::MAX as usize],
+    data: [u8; SLAB_BYTES],
 }
 
 #[repr(C)]
