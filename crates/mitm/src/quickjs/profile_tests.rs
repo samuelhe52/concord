@@ -93,6 +93,22 @@ fn reports_a_promise_that_never_settles() {
 }
 
 #[test]
+fn bounds_the_diagnostic_of_a_failed_job() {
+    for throw in [
+        "throw data",
+        "throw new Error(data)",
+        "Error.prepareStackTrace = () => data; throw new Error('bad profile')",
+    ] {
+        let script = format!(
+            "function main() {{ queueMicrotask(() => {{ const data = 'x'.repeat(1 << 20); {throw} }}); \
+             return new Promise(() => {{}}) }}"
+        );
+        let error = run(&script, json!({})).unwrap_err();
+        assert!(error.len() <= 4096, "{throw}: {} bytes", error.len());
+    }
+}
+
+#[test]
 fn reports_a_missing_entry_point() {
     let error = run("const value = 1", json!({})).unwrap_err();
 

@@ -31,11 +31,15 @@ const PRELUDE: &str = r#"(() => {
   );
   const { getOwnPropertyDescriptor: own, hasOwn } = Object;
   const stackOf = Function.prototype.call.bind(own(Error.prototype, "stack").get);
-  return error => {
+  return (error, limit) => {
+    if (typeof error === "string") return error.length <= limit ? [error, null] : null;
     const field = own(error, "message");
     if (!field || !hasOwn(field, "value") || typeof field.value !== "string") return;
+    const message = field.value;
+    if (message.length > limit) return;
     const stack = stackOf(error);
-    return [field.value, typeof stack === "string" ? stack : null];
+    const fits = typeof stack === "string" && message.length + stack.length < limit;
+    return [message, fits ? stack : null];
   };
 })();"#;
 
@@ -169,12 +173,14 @@ fn describe_job<'js>(
     details: &Function<'js>,
     memory: usize,
 ) -> ScriptError {
-    let CaughtError::Exception(exception) = error else {
-        return ScriptError(describe(error, memory));
+    let thrown = match error {
+        CaughtError::Exception(exception) => exception.into_value(),
+        CaughtError::Value(value) if value.is_string() => value,
+        other => return ScriptError(describe(other, memory)),
     };
-    let internal = exception.is_uncatchable_error();
+    let internal = thrown.is_uncatchable_error();
     let Ok(List((message, stack))) = details
-        .call::<_, List<(String, Option<String>)>>((exception,))
+        .call::<_, List<(String, Option<String>)>>((thrown, super::run::MAX_LOG_LINE))
         .catch(details.ctx())
     else {
         return ScriptError("a job failed".to_string());
