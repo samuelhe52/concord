@@ -22,7 +22,10 @@ fn config() -> TailscaleMesh {
 }
 
 fn joined(digest: &str) -> Arc<MemStateFile> {
-    let file = Arc::new(MemStateFile::default());
+    let file = Arc::new(MemStateFile {
+        login: AtomicBool::new(true),
+        ..Default::default()
+    });
     let mut node = Tailnet::from_store(SuffixStore::open_for_test(file.clone()))
         .with_network(Network::for_resume(&config()));
     assert!(node.plan_update(digest, &[]).unwrap().unwrap().commit());
@@ -330,5 +333,26 @@ async fn saved_routes_leave_current_local_links_alone_and_follow_link_changes() 
     assert!(claims.subnet(local).is_none());
     assert_eq!(mesh.status().await.state, MeshState::OnDemand);
     assert_eq!(starts.load(Ordering::SeqCst), 0);
+    finish(&mesh, tracked).await;
+}
+
+#[tokio::test]
+async fn a_routing_cache_without_a_saved_login_starts_the_login_flow() {
+    let tracked = Tracked::new();
+    let starts = Arc::default();
+    let mesh = mesh(&tracked, &starts, r#"{"state":"NeedsLogin"}"#);
+    let cache_only = joined(MAP);
+    cache_only.login.store(false, Ordering::SeqCst);
+    let _ = start_with(&mesh, cache_only).await;
+    assert_ne!(mesh.status().await.state, MeshState::OnDemand);
+    tokio::time::timeout(WAIT, async {
+        let mut events = mesh.watch();
+        while mesh.status().await.state != MeshState::NeedsLogin {
+            events.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
     finish(&mesh, tracked).await;
 }

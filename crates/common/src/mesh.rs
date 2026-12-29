@@ -59,6 +59,10 @@ pub use control::{
 /// it inside the home directory, under that directory's checks. One network writes it, from
 /// one task at a time.
 pub trait StateFile: Send + Sync {
+    fn has_saved_login(&self) -> bool {
+        false
+    }
+
     fn read(&self) -> std::io::Result<Option<Vec<u8>>>;
 
     /// Puts `content` in place of the file whole: a reader sees the old content or the new,

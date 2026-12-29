@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use concord_common::mesh::StateFile;
-use concord_platform::{HomeDir, ReplaceError};
+use concord_platform::{HomeDir, HomeEntry, ReplaceError};
 
 pub(crate) struct HomeFile {
     home: Arc<HomeDir>,
@@ -40,6 +40,11 @@ fn replaced(written: Result<(), ReplaceError>) -> io::Result<()> {
 }
 
 impl StateFile for HomeFile {
+    fn has_saved_login(&self) -> bool {
+        let state = self.path.with_file_name("tailscaled.state");
+        matches!(self.home.open_read_entry(state), Ok(HomeEntry::File { meta, .. }) if meta.len() > 0)
+    }
+
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         missing_is(self.home.read(&self.path).map(Some), None)
     }
@@ -82,6 +87,19 @@ mod tests {
 
         file.remove().unwrap();
         assert_eq!(file.read().unwrap(), None);
+    }
+
+    #[test]
+    fn a_saved_login_needs_a_readable_nonempty_tsnet_file_beside_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = file_in(&dir);
+        file.replace(b"[]").unwrap();
+        let state = dir.path().join("net/tailscaled.state");
+        assert!(!file.has_saved_login());
+        std::fs::write(&state, b"").unwrap();
+        assert!(!file.has_saved_login());
+        std::fs::write(&state, b"saved").unwrap();
+        assert!(file.has_saved_login());
     }
 
     #[cfg(unix)]

@@ -1186,18 +1186,24 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct MemStateFile(Mutex<Option<Vec<u8>>>);
+    struct MemStateFile {
+        contents: Mutex<Option<Vec<u8>>>,
+        login: AtomicBool,
+    }
 
     impl StateFile for MemStateFile {
+        fn has_saved_login(&self) -> bool {
+            self.login.load(Ordering::SeqCst)
+        }
         fn read(&self) -> io::Result<Option<Vec<u8>>> {
-            Ok(lock(&self.0).clone())
+            Ok(lock(&self.contents).clone())
         }
         fn replace(&self, content: &[u8]) -> io::Result<()> {
-            *lock(&self.0) = Some(content.to_vec());
+            *lock(&self.contents) = Some(content.to_vec());
             Ok(())
         }
         fn remove(&self) -> io::Result<()> {
-            *lock(&self.0) = None;
+            *lock(&self.contents) = None;
             Ok(())
         }
     }
@@ -1270,9 +1276,10 @@ mod tests {
             Box::pin(async { Err(io::Error::other("library missing")) })
         });
         let mesh = Mesh::with_starter(test_platform(), tracked.tasks.clone(), starter);
-        let remembered: Arc<dyn StateFile> = Arc::new(MemStateFile(Mutex::new(Some(
-            br#"["corp.example"]"#.to_vec(),
-        ))));
+        let remembered: Arc<dyn StateFile> = Arc::new(MemStateFile {
+            contents: Mutex::new(Some(br#"["corp.example"]"#.to_vec())),
+            ..Default::default()
+        });
         let cfg = base_config(false);
         let state_dir = PathBuf::from("/tmp/ts-state");
         let cas = vec![vec![1, 2, 3]];

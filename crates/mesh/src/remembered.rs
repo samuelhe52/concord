@@ -267,10 +267,11 @@ impl SuffixStore {
     }
 
     pub(crate) fn resume(&self) -> Option<Arc<Resume>> {
-        match self.latest_view.load().as_ref() {
-            Saved::Network { resume, .. } => Some(resume.clone()),
-            Saved::Suffixes(_) => None,
-        }
+        let saved = match self.latest_view.load().as_ref() {
+            Saved::Network { resume, .. } => resume.clone(),
+            Saved::Suffixes(_) => return None,
+        };
+        self.file.as_ref()?.has_saved_login().then_some(saved)
     }
 
     #[cfg(test)]
