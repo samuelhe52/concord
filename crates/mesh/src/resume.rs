@@ -44,6 +44,10 @@ pub(crate) struct Resume {
 }
 
 impl Resume {
+    pub(crate) fn control_url(&self) -> &str {
+        &self.network.control_url
+    }
+
     pub(crate) fn capture(network: &Network, digest: &Digest) -> Self {
         let dns = &digest.dns;
         let hosts = digest
