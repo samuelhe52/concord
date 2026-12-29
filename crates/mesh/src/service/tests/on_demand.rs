@@ -23,8 +23,12 @@ fn config() -> TailscaleMesh {
 
 fn joined(digest: &str) -> Arc<MemStateFile> {
     let file = Arc::new(MemStateFile::default());
-    let mut node = Tailnet::from_store(SuffixStore::open_for_test(file.clone()))
-        .with_network(Network::for_resume(&config()));
+    let mut node = Tailnet::from_store(SuffixStore::open_for_test(file.clone())).with_network(
+        Network::for_resume(&TailscaleMesh {
+            control_url: crate::resume::default_control_url(),
+            ..config()
+        }),
+    );
     let _ = node.plan_update(digest, &[]).unwrap();
     assert!(node.plan_resume().unwrap().commit());
     file
@@ -269,7 +273,7 @@ async fn inbound_ports_start_the_node_on_boot_and_when_enabled_later() {
 
 #[tokio::test]
 async fn changed_authority_or_routing_preferences_need_a_fresh_map_before_use() {
-    for config in [
+    for mut config in [
         TailscaleMesh {
             control_url: "https://new.example".into(),
             ..config()
@@ -290,7 +294,11 @@ async fn changed_authority_or_routing_preferences_need_a_fresh_map_before_use() 
         let tracked = Tracked::new();
         let starts = Arc::default();
         let mesh = mesh(&tracked, &starts, MAP);
-        let spec = stage_spec(&mesh, config, "tailnet".into(), vec![], Some(joined(MAP))).await;
+        let runtime_exit = std::mem::take(&mut config.exit_node);
+        let mut spec = stage_spec(&mesh, config, "tailnet".into(), vec![], Some(joined(MAP))).await;
+        if !runtime_exit.is_empty() {
+            spec.update_exit_node(&runtime_exit);
+        }
         mesh.reconcile(ReconcileGoal::EnsureRunning(spec)).await;
         let status = mesh.status().await;
         assert_ne!(status.state, MeshState::OnDemand);

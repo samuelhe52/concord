@@ -7,6 +7,14 @@ use std::{fmt, io};
 /// The built-in policy that sends traffic out through the tailnet.
 pub const TAILSCALE: &str = "TAILSCALE";
 
+// vendored ipn/prefs.go: ControlURLOrDefault and IsLoginServerSynonym.
+pub fn control_server(url: &str) -> &str {
+    match url {
+        "" | "https://login.tailscale.com" => "https://controlplane.tailscale.com",
+        other => other,
+    }
+}
+
 /// A name as the network tells names apart: ASCII case and a trailing dot do not count.
 pub fn name_key(host: &str) -> Cow<'_, str> {
     let host = host.trim_end_matches('.');
@@ -59,7 +67,7 @@ pub use control::{
 /// it inside the home directory, under that directory's checks. One network writes it, from
 /// one task at a time.
 pub trait StateFile: Send + Sync {
-    fn has_saved_login(&self, _node_id: &str) -> bool {
+    fn has_saved_login(&self, _node_id: &str, _control_url: &str) -> bool {
         false
     }
 

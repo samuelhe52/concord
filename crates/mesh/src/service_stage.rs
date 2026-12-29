@@ -131,7 +131,10 @@ impl Mesh {
         remembered: Option<Arc<dyn StateFile>>,
     ) -> io::Result<Staged> {
         let canonical_dir = canonical_dir_key(state_dir);
-        let identity = NodeIdentity::new(config, &canonical_dir, custom_root_cas);
+        let mut identity = NodeIdentity::new(config, &canonical_dir, custom_root_cas);
+        if self.host == concord_config::Platform::Ios && identity.control_url_omitted {
+            identity.config.control_url = crate::resume::default_control_url();
+        }
         let backing = match (config.ephemeral, remembered) {
             (true, _) => SuffixBacking::Ephemeral,
             (false, Some(file)) => SuffixBacking::Persistent(file),
