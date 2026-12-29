@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 
@@ -66,7 +67,7 @@ func TestSharedTunDrainsBeforeWakingWriterAndIgnoresALateWake(t *testing.T) {
 			t.Fatal(err)
 		}
 	case 2:
-		tx.kick <- struct{}{}
+		tx.wake()
 	default:
 		t.Fatal("reader left its wait early")
 	}
@@ -80,4 +81,29 @@ func TestSharedTunDrainsBeforeWakingWriterAndIgnoresALateWake(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Close left a parked Read")
 	}
+}
+
+func TestSharedTunCloseWakesDirectReaderBeforeLateNotification(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pt := newTun(func() {})
+		defer pt.free()
+		tx, err := newSharedTun(pt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.free()
+		tx.last = time.Now()
+		tx.since = tx.last.Add(-time.Second)
+		done := make(chan error, 1)
+		go func() {
+			_, err := tx.Read(make([]byte, 4096), make([]tun.ReadPacket, 1))
+			done <- err
+		}()
+		synctest.Wait()
+		tx.Close()
+		if err := <-done; !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("Read on close: %v", err)
+		}
+		tx.wake()
+	})
 }

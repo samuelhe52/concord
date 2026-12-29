@@ -39,10 +39,7 @@ func cts_start_tx_v1(config *C.char, length C.size_t, cb *C.cts_callbacks, why *
 func cts_wake_tx_v1(h C.int64_t) {
 	if n := lookup(h); n != nil {
 		if tx, ok := n.server.Tun.(*sharedTun); ok {
-			select {
-			case tx.kick <- struct{}{}:
-			default:
-			}
+			tx.wake()
 		}
 	}
 }
@@ -71,6 +68,13 @@ func newSharedTun(t *packetTun) (*sharedTun, error) {
 	}
 	q.wake = C.int32_t(w.Fd())
 	return &sharedTun{packetTun: t, reader: r, writer: w, queue: q, kick: make(chan struct{}, 1)}, nil
+}
+
+func (t *sharedTun) wake() {
+	select {
+	case t.kick <- struct{}{}:
+	default:
+	}
 }
 
 func txAtomic(v *C.uint32_t) *atomic.Uint32 {
@@ -103,18 +107,14 @@ func (t *sharedTun) awaitBatch(head uint32) error {
 			break
 		}
 		if mode == 2 {
-			select {
-			case <-t.kick:
-			case <-t.closed:
-				return os.ErrClosed
-			}
+			<-t.kick
 		} else {
 			var b [1]byte
 			if _, err := t.reader.Read(b[:]); err != nil {
 				return err
 			}
 		}
-		if t.isClosed() {
+		if txAtomic(&q.closed).Load() != 0 {
 			return os.ErrClosed
 		}
 	}
@@ -167,6 +167,7 @@ func (t *sharedTun) Close() error {
 	t.closeOnce.Do(func() {
 		txAtomic(&t.queue.closed).Store(1)
 		t.packetTun.Close()
+		t.wake()
 		// The Rust writer may still hold the fd until cts_stop.
 		t.writer.Write([]byte{1})
 	})
