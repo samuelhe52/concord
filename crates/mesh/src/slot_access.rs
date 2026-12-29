@@ -550,8 +550,7 @@ impl TailnetSlot {
         deadline: tokio::time::Instant,
     ) -> io::Result<()> {
         let mut rx = self.0.events.subscribe();
-        while self.0.view.load().rev == seen_rev {
-            self.request_start();
+        while self.waiting_on(|view| view.rev == seen_rev) {
             match tokio::time::timeout_at(deadline, rx.changed()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) => return Err(io::Error::from(io::ErrorKind::BrokenPipe)),
@@ -620,18 +619,22 @@ impl TailnetSlot {
         let _ = self.apply(SlotEvent::RefreshLinks { links: &links });
     }
 
-    fn request_start(&self) {
-        if let ViewStatus::OnDemand(wake) = &self.0.view.load().status {
+    fn waiting_on(&self, check: impl FnOnce(&PublishedView) -> bool) -> bool {
+        let view = self.0.view.load();
+        if !check(&view) {
+            return false;
+        }
+        if let ViewStatus::OnDemand(wake) = &view.status {
             wake.notify_one();
         }
+        true
     }
 
     pub(crate) async fn settled(&self) {
         let mut rx = self.0.events.subscribe();
         #[cfg(any(test, feature = "test-support"))]
         let mut counted = false;
-        while self.0.view.load().is_waiting() {
-            self.request_start();
+        while self.waiting_on(PublishedView::is_waiting) {
             #[cfg(any(test, feature = "test-support"))]
             if !counted {
                 counted = true;
