@@ -112,14 +112,15 @@ impl SlotState {
 
     fn freeze_claims(tailnet: &Tailnet, authority: &Authority) -> Arc<FrozenClaims> {
         let mut layers = Vec::new();
-        let cur = tailnet.snapshot();
-        if !cur.claims.is_empty() {
-            layers.push(cur);
-        }
         let mut names = tailnet.current_suffixes();
         if let Some(prev) = authority.frozen() {
             layers.extend(prev.layers.iter().cloned());
             names.extend(prev.names.iter().cloned());
+        }
+        let cur = tailnet.snapshot();
+        if !cur.claims.is_empty() || !cur.claims.left_out().is_empty() {
+            layers.retain(|layer| layer.digest != cur.digest);
+            layers.insert(0, cur);
         }
         names.sort();
         names.dedup();
@@ -439,38 +440,30 @@ impl SlotState {
                 }
         );
         let authority = self.phase.authority();
-        let mut authority = if reset_tailnet {
-            let frozen = self.freeze();
-            let origin = match authority {
-                Authority::Guarded { origin, .. } => origin,
-                Authority::Own | Authority::Frozen(_) => GuardOrigin::Restart,
-            };
+        let origin = match authority {
+            Authority::Guarded { origin, .. } => origin,
+            Authority::Own | Authority::Frozen(_) => GuardOrigin::Restart,
+        };
+        let mut demand = None;
+        let authority = if origin == GuardOrigin::Restart
+            && !self.phase.is_unhealthy()
+            && let Some(frozen) = resume
+        {
+            if !self.inbound.required() {
+                demand = Some(Arc::new(Notify::new()));
+            }
             Authority::Guarded { frozen, origin }
+        } else if reset_tailnet {
+            Authority::Guarded {
+                frozen: self.freeze(),
+                origin,
+            }
         } else {
             authority
         };
         self.generation = self.generation.wrapping_add(1);
         if reset_tailnet {
             self.tailnet = self.tailnet.reset_preserving_suffixes();
-        }
-        let mut demand = None;
-        if !self.phase.is_unhealthy()
-            && !matches!(
-                authority,
-                Authority::Guarded {
-                    origin: GuardOrigin::Handover,
-                    ..
-                }
-            )
-            && let Some(frozen) = resume
-        {
-            authority = Authority::Guarded {
-                frozen,
-                origin: GuardOrigin::Restart,
-            };
-            if !self.inbound.required() {
-                demand = Some(Arc::new(Notify::new()));
-            }
         }
         let mut attempt = req.attempt;
         attempt.generation = self.generation;

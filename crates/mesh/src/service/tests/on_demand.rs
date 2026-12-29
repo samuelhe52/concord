@@ -291,7 +291,10 @@ async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
                 })
             })?;
             bridge.event(Event::Netmap(
-                r#"{"state":"Running","self":{"addrs":["100.64.0.1"]}}"#,
+                r#"{
+                    "state":"Running","self":{"addrs":["100.64.0.1"]},
+                    "peers":[{"dns_name":"new.example","addrs":["100.64.0.3"],"routes":["198.51.100.0/24"]}]
+                }"#,
             ));
             *lock(&holder) = Some(bridge);
             Ok(launch)
@@ -310,7 +313,12 @@ async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
         assert!(claims.has_subnets());
         mesh.stop().await;
         mesh.reconcile(ReconcileGoal::StartCurrent).await;
-        assert_eq!(mesh.status().await.pending_routes, ["192.0.2.0/24"]);
+        assert_eq!(
+            mesh.status().await.pending_routes,
+            ["192.0.2.0/24", "198.51.100.0/24"]
+        );
+        assert_eq!(claims.name("new.example"), NameClaim::Guarded);
+        assert_eq!(claims.name("phone"), NameClaim::Guarded);
         mesh.wake().unwrap();
         while mesh.status().await.state != MeshState::Running {
             events.changed().await.unwrap();
@@ -319,13 +327,14 @@ async fn a_running_map_keeps_the_old_routes_until_the_stack_is_ready() {
             .take()
             .unwrap()
             .event(Event::Addrs(r#"{"ipv4":"100.64.0.1"}"#));
-        while claims.has_subnets() {
+        while !mesh.status().await.pending_routes.is_empty() {
             events.changed().await.unwrap();
         }
         mesh.stop().await;
         mesh.reconcile(ReconcileGoal::StartCurrent).await;
         assert_eq!(mesh.status().await.state, MeshState::OnDemand);
-        assert!(mesh.status().await.pending_routes.is_empty());
+        assert_eq!(mesh.status().await.pending_routes, ["198.51.100.0/24"]);
+        assert_eq!(claims.name("phone"), NameClaim::No);
     })
     .await
     .unwrap();

@@ -372,11 +372,13 @@ impl TailnetSlot {
         phase.is_active() || phase.is_closing()
     }
 
-    pub(crate) fn can_resume(&self) -> bool {
+    pub(crate) fn resume_guard(&self) -> Option<Arc<FrozenClaims>> {
+        let state = self.lock_state();
         matches!(
-            self.lock_state().phase,
+            state.phase,
             SlotPhase::Staged { .. } | SlotPhase::Stopped { .. }
         )
+        .then(|| state.freeze())
     }
 
     pub(crate) fn wake(&self) -> io::Result<()> {

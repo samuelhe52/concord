@@ -263,13 +263,11 @@ impl Mesh {
             ReconcileGoal::EnsureRunning(spec) => spec,
             _ => return None,
         };
-        if !spec.slot().can_resume() {
-            return None;
-        }
+        let guard = spec.slot().resume_guard()?;
         let store = spec.slot().suffix_store();
         let saved = store.resume()?;
         let network = Network::for_resume(spec.mesh_config())?;
-        saved.restore(&network, &self.platform.local_prefixes())
+        saved.restore(&network, &self.platform.local_prefixes(), guard)
     }
 
     pub fn refresh_pending_routes(&self) {

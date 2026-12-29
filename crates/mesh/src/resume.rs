@@ -80,6 +80,7 @@ impl Resume {
         &self,
         network: &Network,
         links: &[(IpAddr, u8)],
+        mut guard: Arc<FrozenClaims>,
     ) -> Option<Arc<FrozenClaims>> {
         if &self.network != network || self.own.is_empty() {
             return None;
@@ -114,9 +115,12 @@ impl Resume {
             digest: records,
             reported: false,
         };
-        Some(Arc::new(FrozenClaims {
-            layers: vec![Arc::new(snapshot)],
-            names: Vec::new(),
-        }))
+        let layers = &mut Arc::make_mut(&mut guard).layers;
+        layers.retain(|layer| layer.reported && Self::capture(network, &layer.digest) != *self);
+        for layer in layers.iter_mut() {
+            *layer = layer.with_links(links);
+        }
+        layers.push(Arc::new(snapshot));
+        Some(guard)
     }
 }
